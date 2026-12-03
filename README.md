@@ -12,6 +12,12 @@ run `npm start`. API listens on 4310. FE: devsecopslonghn/card-credit-fe.
 There is no registration or legacy /api/auth/me/MCP API; session bootstrap is
 GET /api/session. Keep FE/BE v2 images together in the v2 chart.
 
+The owner may explicitly opt into `PUBLIC_ACCESS=true` to allow anyone opening
+the site to read and change the app without a password. This is off by default.
+It does not enable demo or seed data, and real persistence and email workers stay
+active. Origin validation and rate limits still apply. Password mode is restored
+by setting it to false with a valid OWNER_PASSWORD_HASH.
+
 For local empty demo use DEMO_MODE=true (loopback only); samples additionally require
 SEED_DEMO_DATA=true. Never use demo mode for public deployment. IMAP receives a
 dedicated forwarded-statement mailbox; SMTP sends reminders. Both require credentials.
