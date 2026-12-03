@@ -55,10 +55,12 @@ export async function registerAuth(
       store.db
         .prepare("SELECT 1 FROM sessions WHERE hash=? AND expiresAt>?")
         .get(tokenHash(session), Date.now());
-    if (!row && !config.demo) throw new DomainError(401, "Bạn cần đăng nhập");
+    if (!row && !config.demo && !config.publicAccess)
+      throw new DomainError(401, "Bạn cần đăng nhập");
   });
   const hasSession = (token?: string) =>
     config.demo ||
+    config.publicAccess ||
     !!(
       token &&
       store.db
@@ -68,6 +70,7 @@ export async function registerAuth(
   app.get("/api/session", async (req) => ({
     authenticated: hasSession(req.cookies.session),
     demo: config.demo,
+    ...(config.publicAccess ? { publicAccess: true } : {}),
   }));
   app.post(
     "/api/login",

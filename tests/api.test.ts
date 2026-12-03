@@ -99,6 +99,34 @@ test("non-demo start requires hash; demo cannot be exposed beyond loopback", () 
     null,
   );
 });
+test("explicit public access opens the real API while keeping Origin checks and email configuration", async (t) => {
+  const publicConfig = readConfig({
+    PUBLIC_ACCESS: "true", HOST: "0.0.0.0", APP_ORIGIN: "https://cards.example.test",
+    SMTP_HOST: "smtp.example.test", SMTP_USER: "owner", SMTP_PASSWORD: "secret",
+    SMTP_FROM: "cards@example.test",
+  });
+  assert.equal(publicConfig.demo, false);
+  assert.equal(publicConfig.seedDemoData, false);
+  assert.equal(publicConfig.smtp?.host, "smtp.example.test");
+  assert.throws(() => readConfig({ PUBLIC_ACCESS: "false" }), /OWNER_PASSWORD_HASH/);
+  assert.throws(() => readConfig({ PUBLIC_ACCESS: "yes" }), /OWNER_PASSWORD_HASH/);
+  const store = new Store(":memory:");
+  const { app } = await buildApp(publicConfig, store);
+  t.after(async () => { await app.close(); store.close(); });
+  assert.deepEqual((await app.inject({url: "/api/session"})).json(), {
+    authenticated: true, demo: false, publicAccess: true,
+  });
+  assert.equal((await app.inject({url: "/api/state"})).statusCode, 200);
+  const payload = { bank: "Test Bank", name: "Public card", last4: "1234" };
+  assert.equal((await app.inject({method: "POST", url: "/api/cards", headers: {origin: "https://wrong.test"}, payload})).statusCode, 403);
+  assert.equal(store.cards().length, 0);
+  assert.equal((await app.inject({method: "POST", url: "/api/cards", headers: {origin: publicConfig.origin}, payload})).statusCode, 200);
+  const state = (await app.inject({url: "/api/state"})).json();
+  assert.equal(state.cards.length, 1);
+  assert.equal(state.demo, false);
+  assert.equal(state.integration.smtp, true);
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM sessions").get()?.n, 0);
+});
 test("multipart PDF import creates a review draft and no financial obligation", async (t) => {
   const store = new Store(":memory:");
   const demo = readConfig({ DEMO_MODE: "true" });

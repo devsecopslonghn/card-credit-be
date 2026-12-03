@@ -6,6 +6,7 @@ export type Config = {
   origin: string;
   database: string;
   demo: boolean;
+  publicAccess: boolean;
   seedDemoData: boolean;
   passwordHash: string;
   ownerEmail: string;
@@ -27,6 +28,7 @@ export type Config = {
 };
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const demo = env.DEMO_MODE === "true";
+  const publicAccess = env.PUBLIC_ACCESS === "true";
   const seedDemoData = env.SEED_DEMO_DATA === "true";
   if (seedDemoData && !demo)
     throw new Error("SEED_DEMO_DATA chỉ được dùng trong demo.");
@@ -44,7 +46,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (demo && !["127.0.0.1", "::1", "localhost"].includes(host))
     throw new Error("Demo chỉ được bind loopback.");
   const passwordHash = env.OWNER_PASSWORD_HASH || "";
-  if (!demo && !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(passwordHash))
+  if (!demo && !publicAccess && !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(passwordHash))
     throw new Error(
       "Cần OWNER_PASSWORD_HASH hợp lệ. Xem README để tạo mật khẩu.",
     );
@@ -75,6 +77,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
       env.DATABASE_PATH ||
       (demo ? "./data/demo.sqlite" : "./data/card-credit.sqlite"),
     demo,
+    publicAccess,
     seedDemoData,
     passwordHash,
     ownerEmail: env.OWNER_EMAIL || "",
