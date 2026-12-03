@@ -167,3 +167,17 @@ test("invalid upload and disabled integration return actionable errors without c
     400,
   );
 });
+
+
+test("reflected card text stays a JSON response", async t => {
+  const store = new Store(":memory:"); const demo = readConfig({ DEMO_MODE: "true" });
+  const { app } = await buildApp(demo, store);
+  t.after(async () => { await app.close(); store.close(); });
+  const name = "<img src=x onerror=alert(1)>";
+  const response = await app.inject({ method: "POST", url: "/api/cards", headers: { origin: demo.origin }, payload: { bank: "Test Bank", name, last4: "1234" } });
+  assert.equal(response.statusCode, 200);
+  assert.match(response.headers["content-type"]!, /^application\/json/);
+  assert.equal(response.json().name, name);
+  const prefs = await app.inject({ method: "PUT", url: "/api/preferences", headers: { origin: demo.origin }, payload: { recipient: "owner@example.test", remindersEnabled: false } });
+  assert.match(prefs.headers["content-type"]!, /^application\/json/);
+});

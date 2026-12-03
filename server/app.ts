@@ -85,7 +85,7 @@ export async function buildApp(
       },
     }),
   );
-  app.post("/api/cards", async (req) => store.addCard(req.body));
+  app.post("/api/cards", async (req, reply) => reply.type("application/json; charset=utf-8").send(store.addCard(req.body)));
   app.post("/api/statements", async (req) => store.addStatement(req.body));
   app.post<{ Params: { id: string } }>("/api/drafts/:id/confirm", async (req) =>
     store.confirmDraft(req.params.id, req.body),
@@ -143,7 +143,7 @@ export async function buildApp(
       return { ok: true };
     },
   );
-  app.put("/api/preferences", async (req) => store.savePreferences(req.body));
+  app.put("/api/preferences", async (req, reply) => reply.type("application/json; charset=utf-8").send(store.savePreferences(req.body)));
   app.post("/api/mailbox/sync", async () => mailbox.sync());
   app.post("/api/reminders/run", async () => {
     if (!config.smtp)
