@@ -6,8 +6,10 @@ giao dịch chi tiêu trong luồng chính.
 
 ## Kiến trúc
 
-React/Vite + Fastify/TypeScript trong một repo và một container. SQLite trên persistent
-volume, một replica; không cần Mongo/Redis hay queue service riêng cho một người dùng.
+Frontend React/Vite + Nginx nằm ở card-credit-fe; Fastify/TypeScript API nằm ở
+card-credit-be; chart triển khai v2 nằm tại v2/ trong card-credit-helm-chart. Hai image
+được kiểm tra và ghim độc lập. SQLite dùng persistent volume, một replica/Recreate;
+không cần Mongo/Redis hoặc queue service riêng cho một người dùng.
 Tác vụ IMAP và nhắc SMTP chạy nền trong cùng tiến trình. Secrets qua môi trường.
 
 Sao kê ngân hàng là nguồn số tiền chốt kỳ, không suy ra từ lịch sử giao dịch. Thanh toán

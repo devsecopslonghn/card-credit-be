@@ -2,11 +2,12 @@ FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --include=optional --no-fund
-COPY tsconfig*.json ./
+COPY tsconfig*.json eslint.config.mjs ./
 COPY server ./server
 COPY shared ./shared
 COPY scripts ./scripts
-RUN npm run build && npm prune --omit=dev
+COPY tests ./tests
+RUN npm run check && npm prune --omit=dev
 
 FROM node:24-alpine
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=4310 DATABASE_PATH=/app/data/card-credit.sqlite
