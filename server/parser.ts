@@ -7,6 +7,12 @@ const normalize = (s: string) =>
     .replace(/đ/g, "d")
     .replace(/Đ/g, "D")
     .toLowerCase();
+const fieldNames = {
+  statementDate: "ngày sao kê",
+  dueDate: "hạn trả",
+  amount: "tổng tiền sao kê",
+  minimum: "mức tối thiểu",
+};
 const labels = {
   statementDate: /(?:ngay\s+(?:lap\s+)?sao ke|statement date|closing date)/,
   dueDate:
@@ -36,7 +42,9 @@ export function parseAmount(raw: string): number | null {
   return money.safeParse(n).success ? n : null;
 }
 function parseDate(raw: string) {
-  const match = raw.match(/\b(\d{2})[/.-](\d{2})[/.-](\d{4})\b/);
+  const dates = raw.match(/\b(?:\d{2}[/.-]\d{2}[/.-]\d{4}|\d{4}-\d{2}-\d{2})\b/g);
+  if (dates?.length !== 1) return null;
+  const match = dates[0].match(/^(\d{2})[/.-](\d{2})[/.-](\d{4})$/);
   const value = match
     ? `${match[3]}-${match[2]}-${match[1]}`
     : raw.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
@@ -46,7 +54,7 @@ export function extractStatement(text: string): {
   candidate: Candidate;
   issues: string[];
 } {
-  const lines = text
+  const lines = text.normalize("NFC")
     .replace(/\r/g, "")
     .split("\n")
     .map((x) => x.trim())
@@ -70,25 +78,25 @@ export function extractStatement(text: string): {
         .slice(match.index + match[0].length)
         .replace(/^[\s:|]+/, "");
       let value: string | number | null = null;
-      for (const part of [tail, lines[i + 1] ?? ""]) {
-        if (Object.values(labels).some((label) => label.test(normalize(part))))
-          continue;
-        if (field === "statementDate" || field === "dueDate")
-          value = parseDate(part);
-        else {
-          const token = part.match(
-            /^\s*(\d[\d.,]*(?:\s*(?:VND|VNĐ|₫|đ))?)\s*\|?\s*$/i,
-          )?.[1];
-          value = token ? parseAmount(token) : null;
-        }
-        if (value !== null) break;
+      // Only an empty label can introduce a value on the next line.
+      // A malformed value must not be replaced by an unrelated transaction.
+      const part = tail || lines[i + 1] || "";
+      if (Object.values(labels).some((label) => label.test(normalize(part))))
+        continue;
+      if (field === "statementDate" || field === "dueDate")
+        value = parseDate(part);
+      else {
+        const token = part.match(
+          /^\s*(\d[\d.,]*(?:\s*(?:VND|VNĐ|₫|đ))?)\s*\|?\s*$/i,
+        )?.[1];
+        value = token ? parseAmount(token) : null;
       }
       if (value !== null) values.add(value);
     }
     if (values.size === 1)
       Object.assign(candidate, { [field]: [...values][0] });
     else if (values.size > 1)
-      issues.push(`Có nhiều giá trị cho ${field}; cần đối chiếu bản gốc.`);
+      issues.push(`Có nhiều giá trị cho ${fieldNames[field]}, cần đối chiếu bản gốc.`);
   }
   const cardNumbers = new Set<string>();
   for (const line of lines) {
@@ -123,7 +131,7 @@ export function extractStatement(text: string): {
     candidate.minimum = null;
     issues.push("Mức tối thiểu không hợp lệ; cần kiểm tra.");
   }
-  if (/\b(?:USD|EUR|GBP)\b/.test(text)) {
+  if (/\b(?:USD|EUR|GBP)\b/i.test(text)) {
     candidate.amount = null;
     candidate.minimum = null;
     issues.push(

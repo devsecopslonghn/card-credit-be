@@ -44,7 +44,7 @@ Chủ dự án đã xác nhận toàn bộ dữ liệu nghiệp vụ cũ là nh�
 rồi dọn Mongo của ứng dụng cũ và SQLite preview; tài khoản đăng nhập và danh mục sản
 phẩm tham khảo ở hệ thống cũ được giữ. Xem [DATA-RESET.md](DATA-RESET.md).
 
-V2 bắt đầu sạch, không migrate các thẻ/sao kê/thanh toán nháp. Chưa thay image/ingress
+V2 bắt đầu sạch, không migrate các thẻ/sao kê/thanh toán nháp. Ở thời điểm viết tài liệu này, chưa thay image/ingress
 production bằng v2. Trước chuyển vẫn cần thiết lập chủ tài khoản v2, email và kiểm tra
 sao kê thật. Backup cũ vẫn có thể dùng để phục hồi nếu cần, nhưng không tự nhập lại
 dữ liệu này khi triển khai hoặc khởi động app.
@@ -55,3 +55,11 @@ Test bộ đọc, ngày/tiền, nhập trùng, sai thẻ, xung đột sao kê, t
 trùng request, đổi payload, nhắc đúng ngày/múi giờ, retry SMTP và dừng nhắc sau trả đủ.
 Test API auth/Origin, dữ liệu lưu sau restart, UI nhập → duyệt → trả tiền.
 SMTP/IMAP thật và mẫu ngân hàng thực chỉ có thể kiểm chứng sau khi cấu hình kết nối.
+
+## Phạm vi vận hành đã đối chiếu ngày 26/12/2026
+
+Phần chuyển đổi và DATA-RESET.md là lịch sử. Ứng dụng Argo đã chuyển sang
+v2 rồi được gỡ trong [d58fcb8](https://github.com/devsecopslonghn/k8s-namepsace-chart/commit/d58fcb84aaabe03717c7af2a756870275458122d).
+Không dùng hướng dẫn cũ để khởi tạo lại dịch vụ hoặc dữ liệu.
+Chế độ PUBLIC_ACCESS cho phép cả xem lẫn ghi không cần phiên. Độc lập với demo,
+chế độ này vẫn kiểm tra Origin và giới hạn tần suất. Cấu hình mặc định cần mật khẩu.

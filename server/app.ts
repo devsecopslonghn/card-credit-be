@@ -39,7 +39,9 @@ export async function buildApp(
     if (error instanceof z.ZodError)
       return reply
         .code(400)
-        .send({ message: error.issues.map((x) => x.message).join(". ") });
+        .send({ message: error.issues.map((issue) =>
+          issue.code === "custom" ? issue.message : "Thông tin chưa hợp lệ. Kiểm tra lại các trường đã nhập.",
+        ).join(" ") });
     if (error instanceof DomainError)
       return reply.code(error.statusCode).send({ message: error.message });
     const status = (error as { statusCode?: number }).statusCode;
@@ -148,6 +150,8 @@ export async function buildApp(
   app.post("/api/reminders/run", async () => {
     if (!config.smtp)
       throw new DomainError(400, "Chưa cấu hình SMTP để gửi nhắc hạn");
+    if (!store.preferences().remindersEnabled)
+      throw new DomainError(400, "Lời nhắc đang tắt. Hãy bật và lưu cài đặt trước.");
     await reminders.run();
     return { ok: true };
   });
