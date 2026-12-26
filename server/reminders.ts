@@ -74,6 +74,9 @@ export class ReminderWorker {
         )
         .all(now.getTime()) as Array<{ id: string; attempts: number }>;
       for (const item of queue) {
+        // Settings may have changed during an earlier SMTP request.
+        const current = this.store.preferences();
+        if (!current.remindersEnabled || !current.recipient) break;
         const refs = this.store.db
           .prepare(
             "SELECT statementId,dueDate FROM reminder_items WHERE deliveryId=?",
@@ -109,7 +112,7 @@ export class ReminderWorker {
         ].join("\n");
         try {
           await this.send({
-            to: prefs.recipient,
+            to: current.recipient,
             subject: `Card Credit · ${live.length} khoản cần trả · ${formatMoney(total)}`,
             text,
             messageId: `<reminder-${item.id}@card-credit.local>`,

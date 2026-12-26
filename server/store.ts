@@ -79,6 +79,8 @@ export class Store {
   }
   savePreferences(input: unknown) {
     const value = preferencesInput.parse(input);
+    if (value.remindersEnabled && !value.recipient)
+      throw new DomainError(400, "Nhập email nhận nhắc trước khi bật lời nhắc.");
     this.setSetting("preferences", value);
     return value;
   }

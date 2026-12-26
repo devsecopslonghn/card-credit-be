@@ -248,3 +248,32 @@ test("data survives reopening the SQLite file", () => {
     rmSync(dir, { recursive: true });
   }
 });
+
+test("invalid labels never borrow another amount or date from the next row", () => {
+  const { candidate } = extractStatement(
+    "Statement balance: -30,000\n1200000\nStatement date: 31/02/2026\n01/12/2026\nDue date: 07/12/2026 or 08/12/2026",
+  );
+  assert.equal(candidate.amount, null);
+  assert.equal(candidate.statementDate, null);
+  assert.equal(candidate.dueDate, null);
+  assert.equal(extractStatement(text.normalize("NFD")).candidate.amount, 7_850_000);
+  assert.equal(extractStatement(text + "\nusd").candidate.amount, null);
+});
+
+test("enabled reminders require a recipient", (t) => {
+  const { store } = setup();
+  t.after(() => store.close());
+  assert.throws(() => store.savePreferences({ recipient: "", remindersEnabled: true }), /email/);
+  assert.equal(store.preferences().remindersEnabled, false);
+});
+
+test("HTML email table keeps fields separate and discards non-visible content", async (t) => {
+  const { store } = setup();
+  t.after(() => store.close());
+  const body = "<style>Statement balance: 42</style><table><tr><td>Statement balance</td><td>3,000,000&nbsp;VND</td></tr><tr><td>Due date</td><td>31/12/2026</td></tr></table>";
+  await importDocument(store, Buffer.from("Content-Type: text/html; charset=utf-8\r\n\r\n" + body), "test.eml");
+  const { candidate, sourceText } = store.drafts()[0];
+  assert.equal(candidate.amount, 3_000_000);
+  assert.equal(candidate.dueDate, "2026-12-31");
+  assert.doesNotMatch(sourceText, /42/);
+});

@@ -25,6 +25,8 @@ export class MailboxWorker {
       greetingTimeout: 15000,
       socketTimeout: 30000,
     });
+    // Transport errors can also arrive as events outside an awaited command.
+    client.on("error", () => client.close());
     try {
       await client.connect();
       const lock = await client.getMailboxLock(c.mailbox, { readOnly: true });
@@ -40,7 +42,8 @@ export class MailboxWorker {
           { uid: `${previous + 1}:*` },
           { uid: true },
         );
-        const uids = (found || [])
+        if (found === false) throw new Error("IMAP search failed");
+        const uids = found
           .filter((uid) => uid > previous)
           .sort((a, b) => a - b)
           .slice(0, 20);
@@ -51,10 +54,10 @@ export class MailboxWorker {
             { size: true },
             { uid: true },
           );
-          if (!info) continue;
+          if (!info) throw new Error("Missing message metadata");
           if ((info.size || 0) > MAX_IMPORT_BYTES) {
             const extracted = extractStatement("");
-            this.store.addDraft(
+            const result = this.store.addDraft(
               `imap:${identity}:${uid}`,
               "Email vượt giới hạn 8 MB",
               "Hộp thư sao kê",
@@ -62,6 +65,7 @@ export class MailboxWorker {
               extracted.candidate,
               ["Email quá lớn. Tải riêng PDF sao kê hoặc nhập tay."],
             );
+            if (!result.duplicate) imported++;
           } else {
             const mail = await client.fetchOne(
               uid,

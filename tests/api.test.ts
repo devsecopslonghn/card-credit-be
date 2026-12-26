@@ -209,3 +209,84 @@ test("reflected card text stays a JSON response", async t => {
   const prefs = await app.inject({ method: "PUT", url: "/api/preferences", headers: { origin: demo.origin }, payload: { recipient: "owner@example.test", remindersEnabled: false } });
   assert.match(prefs.headers["content-type"]!, /^application\/json/);
 });
+
+test("concurrent confirmations, payment replay and undo leave one auditable balance", async (t) => {
+  const store = new Store(":memory:");
+  const { app } = await buildApp(readConfig({ PUBLIC_ACCESS: "true" }), store);
+  t.after(async () => { await app.close(); store.close(); });
+  const send = (url: string, payload: object) => app.inject({
+    method: "POST", url, payload, headers: { origin: config.origin },
+  });
+  const cardId = (await send("/api/cards", { name: "Test", bank: "A", last4: "0001" })).json().id;
+  const draft = (await send("/api/import/text", { text: "Statement balance: 3.000.000 VND" })).json();
+  const confirm = () => send(`/api/drafts/${draft.id}/confirm`, {
+    cardId, statementDate: "2025-12-03", dueDate: "2025-12-26", amount: 3_000_000,
+  });
+  assert.equal(store.statements().length, 0);
+  const confirmed = await Promise.all([confirm(), confirm()]);
+  assert.deepEqual(confirmed.map(r => r.statusCode).sort(), [200, 409]);
+  const id = store.statements()[0].id;
+  const pay = (requestId: string, amount: number) =>
+    send(`/api/statements/${id}/payments`, { requestId, amount, paidOn: "2025-12-20" });
+  const check = async (expected: number) => {
+    const state = (await app.inject({ url: "/api/state" })).json();
+    assert.equal(state.statements.length, 1);
+    assert.equal(state.statements[0].remaining, expected);
+    const row = store.db.prepare("SELECT 3000000 - sum(amount) AS balance FROM payments WHERE voidedAt IS NULL").get();
+    assert.equal(row?.balance, expected);
+  };
+  const partial = await Promise.all([pay("same-request", 1_200_000), pay("same-request", 1_200_000)]);
+  assert.deepEqual(partial.map(r => r.json().duplicate).sort(), [false, true]);
+  assert.equal((await pay("same-request", 100)).statusCode, 409);
+  await check(1_800_000);
+  const full = await Promise.all([pay("balance-A", 1_800_000), pay("balance-B", 1_800_000)]);
+  assert.deepEqual(full.map(r => r.statusCode).sort(), [200, 400]);
+  await check(0);
+  const voidUrl = `/api/payments/${full.find(r => r.statusCode === 200)!.json().id}/void`;
+  await Promise.all([send(voidUrl, {}), send(voidUrl, {})]);
+  await check(1_800_000);
+  assert.equal(store.payments(id).length, 2);
+  assert.equal(store.payments(id).filter(p => p.voidedAt).length, 1);
+});
+
+test("login rate limit and public import rate limit are enforced", async (t) => {
+  for (const mode of ["password", "public"]) {
+    const store = new Store(":memory:");
+    const { app } = await buildApp(mode === "password" ? config : readConfig({ PUBLIC_ACCESS: "true" }), store);
+    t.after(async () => { await app.close(); store.close(); });
+    const login = mode === "password";
+    const max = login ? 5 : 15;
+    for (let i = 0; i <= max; i++) {
+      const response = await app.inject({
+        method: "POST", headers: { origin: config.origin },
+        url: login ? "/api/login" : "/api/import/text",
+        payload: login ? { password } : { text: "Test" },
+      });
+      assert.equal(response.statusCode, i === max ? 429 : 200);
+    }
+  }
+});
+
+test("failed IMAP search cannot masquerade as an empty inbox or advance sync", async (t) => {
+  const { ImapFlow } = await import("imapflow");
+  const { MailboxWorker } = await import("../server/mailbox.js");
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  const worker = new MailboxWorker(store, {
+    host: "localhost", port: 993, user: "test", pass: "test", mailbox: "INBOX",
+  });
+  t.mock.method(ImapFlow.prototype, "connect", async function (this: InstanceType<typeof ImapFlow>) {
+    Object.assign(this, { mailbox: { uidValidity: 1 } });
+  });
+  t.mock.method(ImapFlow.prototype, "getMailboxLock", async () => ({ release() {} }));
+  t.mock.method(ImapFlow.prototype, "logout", async () => {});
+  const search = t.mock.method(ImapFlow.prototype, "search", async () => false);
+  await assert.rejects(worker.sync(), /IMAP/);
+  assert.equal(store.getSetting("lastSync", null), null);
+  assert.ok(store.getSetting("syncError", null));
+  assert.equal(store.getSetting("imapCheckpoint", null), null);
+  search.mock.mockImplementation(async () => []);
+  await worker.sync();
+  assert.ok(store.getSetting("lastSync", null));
+  assert.equal(store.getSetting("syncError", null), null);
+});

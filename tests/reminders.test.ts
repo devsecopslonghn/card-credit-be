@@ -122,3 +122,19 @@ test("disabled settings or no SMTP cannot produce delivery records", async (t) =
   }).run(morning);
   assert.equal(store.deliveries().length, 0);
 });
+
+test("five failures stop retrying, muted settings pause queued mail", async (t) => {
+  const { store } = setup();
+  t.after(() => store.close());
+  const worker = new ReminderWorker(store, async () => { throw new Error("offline"); });
+  const run = (minutes: number) => worker.run(new Date(morning.getTime() + minutes * 60000));
+  await run(0);
+  const prefs = store.preferences();
+  store.savePreferences({ ...prefs, remindersEnabled: false });
+  await run(5);
+  assert.equal(store.deliveries()[0].attempts, 1);
+  store.savePreferences(prefs);
+  for (const minute of [6, 16, 36, 76, 160]) await run(minute);
+  assert.equal(store.deliveries()[0].status, "failed");
+  assert.equal(store.deliveries()[0].attempts, 5);
+});

@@ -1,15 +1,41 @@
 import { createHash } from "node:crypto";
 import { simpleParser } from "mailparser";
-import { convert } from "html-to-text";
+import { Parser } from "htmlparser2";
 import { extractStatement } from "./parser.js";
 import { Store, DomainError } from "./store.js";
+
+// Read text nodes only. Never load resources, append link destinations or
+// concatenate adjacent table cells into a single amount.
+function visibleText(html: string) {
+  const hidden = new Set(["script", "style", "head", "template", "noscript"]);
+  const blocks = new Set(["p", "div", "tr", "td", "th", "li", "br", "hr", "section"]);
+  const parts: string[] = [];
+  let depth = 0;
+  const parser = new Parser({
+    onopentag(name) {
+      if (hidden.has(name)) depth++;
+      if (!depth && blocks.has(name)) parts.push("\n");
+    },
+    ontext(value) {
+      if (!depth) parts.push(value);
+    },
+    onclosetag(name) {
+      if (hidden.has(name)) depth--;
+      if (!depth && blocks.has(name)) parts.push("\n");
+    },
+  });
+  parser.end(html);
+  return parts.join("").trim();
+}
 
 export const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
 async function pdfText(data: Buffer, password?: string) {
   const { PDFParse } = await import("pdf-parse");
   const parser = new PDFParse({ data, password });
   try {
-    return (await parser.getText({ first: 15 })).text;
+    const result = await parser.getText({ first: 15 });
+    // The combined text includes page counters even on an image-only PDF.
+    return result.pages.map((page) => page.text.trim()).filter(Boolean).join("\n\n");
   } finally {
     await parser.destroy();
   }
@@ -30,6 +56,7 @@ export async function importDocument(
   if (ext === "pdf") {
     try {
       text = await pdfText(data, password);
+      if (!text) warnings.push("PDF không có văn bản. Chưa hỗ trợ OCR cho bản quét, hãy đối chiếu file gốc và nhập tay.");
     } catch {
       throw new DomainError(
         422,
@@ -43,16 +70,7 @@ export async function importDocument(
       skipHtmlToText: true,
     });
     title = mail.subject || filename;
-    text =
-      mail.text ||
-      (mail.html
-        ? convert(mail.html, {
-            selectors: [
-              { selector: "a", options: { ignoreHref: true } },
-              { selector: "img", format: "skip" },
-            ],
-          })
-        : "");
+    text = mail.text || (mail.html ? visibleText(mail.html) : "");
     const pdfs = mail.attachments.filter(
       (a) =>
         a.contentType === "application/pdf" ||
@@ -64,7 +82,9 @@ export async function importDocument(
       );
     for (const a of pdfs.slice(0, 3)) {
       try {
-        text += `\n\n--- ${a.filename ?? "Sao kê PDF"} ---\n${await pdfText(a.content, password)}`;
+        const attachment = await pdfText(a.content, password);
+        if (attachment) text += `\n\n--- ${a.filename ?? "Sao kê PDF"} ---\n${attachment}`;
+        else warnings.push("PDF đính kèm không có văn bản. Chưa hỗ trợ OCR, hãy kiểm tra và nhập tay.");
       } catch {
         warnings.push(
           `Không đọc được ${a.filename ?? "PDF đính kèm"}: có thể cần mật khẩu. Tải PDF lên cùng mật khẩu để đọc lại.`,
