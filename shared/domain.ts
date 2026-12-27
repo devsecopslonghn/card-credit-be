@@ -1,3 +1,4 @@
+import type { RewardData } from './rewards.js';
 export interface Greeting { message: string }
 
 export type DebtBasis = 'outstanding' | 'used-limit' | 'unknown';
@@ -24,7 +25,7 @@ export interface Card {
   profile?: CardProfile;
 }
 
-export const entryKinds = ['personal', 'for_other', 'opening_receivable', 'reimbursement', 'cashback_card', 'cashback_cash', 'card_payment', 'card_fee', 'cash_income', 'cash_expense', 'cash_adjustment', 'card_adjustment', 'refund'] as const;
+export const entryKinds = ['personal', 'self_purchase', 'self_topup', 'self_return', 'profit_draw', 'capital_in', 'capital_out', 'for_other', 'opening_receivable', 'reimbursement', 'cashback_card', 'cashback_cash', 'cashback_reversal_card', 'cashback_reversal_cash', 'card_payment', 'card_fee', 'cash_income', 'cash_expense', 'cash_adjustment', 'card_adjustment', 'refund'] as const;
 export type EntryKind = typeof entryKinds[number];
 export interface Entry {
   id: string;
@@ -43,9 +44,12 @@ export interface Ledger {
   monthlyPersonalBudget: number | null;
   cards: Card[];
   entries: Entry[];
+  rewards?: RewardData;
 }
 export interface LedgerRecord { revision: number; ledger: Ledger }
 export interface Receivable { entry: Entry; expected: number; received: number; remaining: number }
+export interface SelfFunding { entry: Entry; expected: number; funded: number; remaining: number; surplus: number }
+export interface CreditProfit { postedRewards: number; commission: number; fees: number; realised: number; withdrawn: number; retained: number; withdrawable: number | null; capitalIn: number; capitalOut: number }
 export interface Refundable { entry: Entry; remaining: number; commission: number }
 export interface CardSummary { card: Card; outstanding: number | null; monthly: MonthlySummary }
 export interface MonthlySummary {
@@ -66,8 +70,14 @@ export interface Summary {
   receivables: Receivable[];
   refundable: Refundable[];
   outstandingReceivables: number;
+  selfFunding: SelfFunding[];
+  outstandingSelfFunding: number;
+  selfFundingSurplus: number;
+  creditProfit: CreditProfit;
+  afterAllFunding: number | null;
   freeCash: number | null;
   afterReceivables: number | null;
+  netLedgerAssets: number | null;
   monthly: MonthlySummary;
 }
 export function todayVN(): string {
@@ -81,11 +91,13 @@ export function summarize(ledger: Ledger, month: string): Summary {
   let cash = ledger.openingCash;
   const debts = new Map(ledger.cards.map(c => [c.id, c.openingDebt]));
   const received = new Map<string, number>();
+  const funded = new Map<string, number>();
+  let postedRewards=0, commission=0, fees=0, withdrawn=0, capitalIn=0, capitalOut=0;
   const monthly = emptyMonthly();
   const monthlyByCard = new Map(ledger.cards.map(c => [c.id, emptyMonthly()]));
   const purchases = new Map<string, Refundable>();
   for (const entry of ledger.entries) {
-    if (entry.kind === 'personal' || entry.kind === 'cash_expense' || entry.kind === 'for_other') {
+    if (entry.kind === 'personal' || entry.kind === 'self_purchase' || entry.kind === 'cash_expense' || entry.kind === 'for_other') {
       purchases.set(entry.id, { entry, remaining: entry.amount, commission: entry.commission });
     }
   }
@@ -101,10 +113,22 @@ export function summarize(ledger: Ledger, month: string): Summary {
     }
     switch (e.kind) {
       case 'personal': debtDelta = e.amount; post('personalSpend', e.amount); break;
+      case 'self_purchase': debtDelta = e.amount; break;
+      case 'self_topup':
+        cashDelta = e.amount;
+        if(e.referenceId) funded.set(e.referenceId,(funded.get(e.referenceId)??0)+e.amount);
+        break;
+      case 'self_return':
+        cashDelta = -e.amount;
+        if(e.referenceId) funded.set(e.referenceId,(funded.get(e.referenceId)??0)-e.amount);
+        break;
+      case 'profit_draw': cashDelta = -e.amount; withdrawn += e.amount; break;
+      case 'capital_in': cashDelta = e.amount; capitalIn += e.amount; break;
+      case 'capital_out': cashDelta = -e.amount; capitalOut += e.amount; break;
       case 'for_other':
         debtDelta = e.amount;
         post('thirdPartySpend', e.amount);
-        post('commission', e.commission);
+        post('commission', e.commission); commission += e.commission;
         break;
       case 'opening_receivable': break;
       case 'reimbursement':
@@ -112,10 +136,12 @@ export function summarize(ledger: Ledger, month: string): Summary {
         if (e.referenceId) received.set(e.referenceId, (received.get(e.referenceId) ?? 0) + e.amount);
         post('reimbursements', e.amount);
         break;
-      case 'cashback_card': debtDelta = -e.amount; post('cashback', e.amount); break;
-      case 'cashback_cash': cashDelta = e.amount; post('cashback', e.amount); break;
+      case 'cashback_card': debtDelta = -e.amount; post('cashback', e.amount); postedRewards+=e.amount; break;
+      case 'cashback_cash': cashDelta = e.amount; post('cashback', e.amount); postedRewards+=e.amount; break;
+      case 'cashback_reversal_card': debtDelta = e.amount; post('cashback', -e.amount); postedRewards-=e.amount; break;
+      case 'cashback_reversal_cash': cashDelta = -e.amount; post('cashback', -e.amount); postedRewards-=e.amount; break;
       case 'card_payment': debtDelta = -e.amount; cashDelta = -e.amount; break;
-      case 'card_fee': debtDelta = e.amount; post('cardFees', e.amount); break;
+      case 'card_fee': debtDelta = e.amount; post('cardFees', e.amount); fees+=e.amount; break;
       case 'cash_income': cashDelta = e.amount; break;
       case 'cash_expense': cashDelta = -e.amount; post('personalSpend', e.amount); break;
       case 'cash_adjustment': cashDelta = e.amount; break;
@@ -129,8 +155,8 @@ export function summarize(ledger: Ledger, month: string): Summary {
         else debtDelta = -e.amount;
         if (purchase.entry.kind === 'for_other') {
           post('thirdPartySpend', -e.amount);
-          post('commission', -e.commission);
-        } else post('personalSpend', -e.amount);
+          post('commission', -e.commission); commission-=e.commission;
+        } else if(purchase.entry.kind!=='self_purchase') post('personalSpend', -e.amount);
         break;
       }
     }
@@ -159,7 +185,23 @@ export function summarize(ledger: Ledger, month: string): Summary {
     ...p, remaining: p.remaining - (received.get(p.entry.id) ?? 0)
   })).filter(p => p.remaining > 0);
   const outstandingReceivables = receivables.reduce((sum, r) => sum + r.remaining, 0);
+  const selfFunding: SelfFunding[] = [...purchases.values()].filter(p=>p.entry.kind==='self_purchase').map(p=>{
+    const received=funded.get(p.entry.id)??0;
+    return {entry:p.entry,expected:p.remaining,funded:received,remaining:Math.max(0,p.remaining-received),surplus:Math.max(0,received-p.remaining)};
+  });
+  const outstandingSelfFunding=selfFunding.reduce((sum,p)=>sum+p.remaining,0);
+  const selfFundingSurplus=selfFunding.reduce((sum,p)=>sum+p.surplus,0);
   const freeCash = cash === null || missingDebt > 0 || cards.length === 0 ? null : cash - knownDebt;
+  const cardCredit = cards.reduce((sum,c)=>sum+Math.max(0,-(c.outstanding??0)),0);
+  // Net ledger assets are not distributable profit. Card credit is restricted
+  // value, not cash available to settle another card.
+  // Own debit top-ups are funding transfers, not revenue. A self-funded
+  // purchase creates a matching claim; any later excess top-up is owed back.
+  const netLedgerAssets = freeCash===null?null:freeCash+outstandingReceivables+outstandingSelfFunding-selfFundingSurplus+cardCredit;
+  const afterAllFunding=freeCash===null?null:freeCash+outstandingReceivables+outstandingSelfFunding-selfFundingSurplus;
+  const realised=postedRewards-commission-fees,retained=realised-withdrawn;
+  const creditProfit:CreditProfit={postedRewards,commission,fees,realised,withdrawn,retained,
+    withdrawable:freeCash===null?null:Math.max(0,Math.min(retained,freeCash-selfFundingSurplus)),capitalIn,capitalOut};
   monthly.netCashback = monthly.cashback - monthly.commission - monthly.cardFees;
-  return { cash, cards, knownDebt, missingDebt, estimatedDebt, receivables, refundable, outstandingReceivables, freeCash, afterReceivables: freeCash === null ? null : freeCash + outstandingReceivables, monthly };
+  return { cash, cards, knownDebt, missingDebt, estimatedDebt, receivables, refundable, outstandingReceivables,selfFunding,outstandingSelfFunding,selfFundingSurplus,creditProfit,afterAllFunding, freeCash, afterReceivables: freeCash === null ? null : freeCash + outstandingReceivables, netLedgerAssets, monthly };
 }

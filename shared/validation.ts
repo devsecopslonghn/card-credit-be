@@ -1,5 +1,7 @@
 import { entryKinds, todayVN, type Ledger, type LedgerRecord, type Card, type CardProfile, type Entry } from './domain.js';
 
+import { validateRewards } from './rewards.js';
+
 const maxMoney = 1_000_000_000_000;
 const money = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && Math.abs(x) <= maxMoney;
 const positive = (x: unknown) => money(x) && x > 0;
@@ -8,7 +10,7 @@ const record = (x: unknown): x is Record<string, unknown> => typeof x === 'objec
 const id = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(x);
 const text = (x: unknown, max: number) => typeof x === 'string' && x.length <= max;
 const date = (x: unknown): x is string => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && !Number.isNaN(Date.parse(x)) && new Date(x).toISOString().slice(0, 10) === x;
-const cardKinds = new Set(['personal', 'for_other', 'opening_receivable', 'cashback_card', 'cashback_cash', 'card_payment', 'card_fee', 'card_adjustment']);
+const cardKinds = new Set(['personal', 'self_purchase', 'for_other', 'opening_receivable', 'cashback_card', 'cashback_cash', 'cashback_reversal_card', 'cashback_reversal_cash', 'card_payment', 'card_fee', 'card_adjustment']);
 // These are links for an explicit user action only. Never dereference them
 // on the server or render them as automatic network requests.
 export function sensitiveText(value: string) {
@@ -59,7 +61,7 @@ export function validateRecord(raw: unknown): LedgerRecord {
 
 export function validateLedger(raw: unknown): Ledger {
   const today = todayVN();
-  if (!record(raw) || Object.keys(raw).length !== 5 || !date(raw.openingDate) || raw.openingDate > today || !(raw.openingCash === null || money(raw.openingCash)) ||
+  if (!record(raw) || Object.keys(raw).length !== (Object.hasOwn(raw,'rewards')?6:5) || !date(raw.openingDate) || raw.openingDate > today || !(raw.openingCash === null || money(raw.openingCash)) ||
       !(raw.monthlyPersonalBudget === null || nonnegative(raw.monthlyPersonalBudget)) || !Array.isArray(raw.cards) || raw.cards.length > 100 || !Array.isArray(raw.entries) || raw.entries.length > 20000) throw new Error('Invalid ledger');
   // Bound absolute flows, including both sides of a payment and any projected receipts.
   let exposure = Math.abs(raw.openingCash ?? 0) + Number(raw.monthlyPersonalBudget);
@@ -89,7 +91,7 @@ export function validateLedger(raw: unknown): Ledger {
       !nonnegative(e.commission) || (['for_other','opening_receivable','refund'].includes(String(e.kind))
         ? (e.commission as number) > (e.amount as number) : e.commission !== 0) ||
       !(e.referenceId === null || id(e.referenceId)) ||
-      ((e.kind === 'reimbursement' || e.kind === 'refund') !== (e.referenceId !== null)) ||
+      (['reimbursement','refund','self_topup','self_return'].includes(String(e.kind)) !== (e.referenceId !== null)) ||
       !text(e.note, 500)) throw new Error('Invalid transaction');
     exposure += 2 * Math.abs(e.amount as number);
     if (!Number.isSafeInteger(exposure)) throw new Error('Ledger total exceeds safe range');
@@ -107,7 +109,7 @@ export function validateLedger(raw: unknown): Ledger {
       if (opening.has(key)) throw new Error('Duplicate opening receivable');
       opening.add(key);
     }
-    if (['personal', 'cash_expense', 'for_other', 'opening_receivable'].includes(e.kind)) {
+    if (['personal', 'self_purchase', 'cash_expense', 'for_other', 'opening_receivable'].includes(e.kind)) {
       purchases.set(e.id, { entry: e, paid: 0, amount: e.amount, commission: e.commission });
     }
   }
@@ -125,11 +127,16 @@ export function validateLedger(raw: unknown): Ledger {
       p.amount -= e.amount;
       p.commission -= e.commission;
       if (p.commission < 0 || p.amount < p.commission) throw new Error('Invalid refund');
+    } else if(e.kind==='self_topup'||e.kind==='self_return'){
+      if(p.entry.kind!=='self_purchase')throw new Error('Invalid self funding reference');
+      p.paid += e.kind==='self_topup'?e.amount:-e.amount;
     } else {
       if (p.entry.kind !== 'for_other' && p.entry.kind !== 'opening_receivable') throw new Error('Invalid purchase reference');
       p.paid += e.amount;
     }
-    if (p.paid > p.amount - p.commission) throw new Error('Reimbursement exceeds the remaining receivable');
+    if (p.entry.kind!=='self_purchase'&&p.paid > p.amount - p.commission) throw new Error('Reimbursement exceeds the remaining receivable');
   }
-  return { openingDate: raw.openingDate, openingCash: raw.openingCash as number|null, monthlyPersonalBudget: raw.monthlyPersonalBudget as number|null, cards, entries };
+  for(const p of purchases.values())if(p.entry.kind==='self_purchase'&&p.paid<0)throw new Error('Self funding return exceeds funds received');
+  return { openingDate: raw.openingDate, openingCash: raw.openingCash as number|null, monthlyPersonalBudget: raw.monthlyPersonalBudget as number|null, cards, entries,
+    ...(Object.hasOwn(raw,'rewards')?{rewards:validateRewards(raw.rewards,cardIds,entries,today)}:{}) };
 }

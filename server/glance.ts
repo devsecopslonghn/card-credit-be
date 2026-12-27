@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { FastifyInstance } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
+import { projectRewardCycle } from '../shared/rewards.js';
 import { summarize, todayVN } from '../shared/domain.js';
 import type { GlanceOverview } from '../shared/glance.js';
 import { sensitiveText } from '../shared/validation.js';
@@ -91,11 +92,15 @@ export function registerGlanceReader(app: FastifyInstance, db: DatabaseSync, acc
       const { ledger } = store.read();
       const asOf = todayVN();
       const s = summarize(ledger, asOf.slice(0, 7));
+      const active = ledger.rewards?.cycles.filter(c=>c.start<=asOf&&c.end>=asOf).map(c=>projectRewardCycle(ledger,c))??[];
+      const direct=active.filter(c=>c.unit==='vnd'&&c.complete);
+      const rewardSummary={trackedCards:active.length,completeCards:active.filter(c=>c.complete).length,directCompleteCards:direct.length,
+        cashbackEstimate:direct.length?direct.reduce((sum,c)=>sum+(c.estimatedEarned??0),0):null,pointsCards:active.filter(c=>c.unit!=='vnd').length};
       return {
-        asOf, openingDate: ledger.openingDate, cash: s.cash, freeCash: s.freeCash,
+        asOf, openingDate: ledger.openingDate, cash: s.cash, freeCash: s.freeCash, netLedgerAssets: s.netLedgerAssets, outstandingSelfFunding:s.outstandingSelfFunding,selfFundingSurplus:s.selfFundingSurplus,creditProfit:s.creditProfit,
         afterReceivables: s.afterReceivables, knownDebt: s.knownDebt, missingDebt: s.missingDebt,
         estimatedDebt: s.estimatedDebt, outstandingReceivables: s.outstandingReceivables,
-        cardCount: s.cards.length, personalSpend: s.monthly.personalSpend,
+        rewardSummary, cardCount: s.cards.length, personalSpend: s.monthly.personalSpend,
         monthlyPersonalBudget: ledger.monthlyPersonalBudget, netCashback: s.monthly.netCashback,
         cards: s.cards.map(({ card, outstanding }) => ({
           name: sensitiveText(card.name) ? 'Thẻ tín dụng' : card.name,

@@ -146,3 +146,62 @@ explicit confirmation before replacing it. These operations never change the
 ledger revision. Anyone with the issued link can view the minimized dashboard;
 the owner can revoke it immediately. No bank payment or authentication
 credentials are involved.
+
+## Cashback rule engine
+
+Versions are in shared/rewards.ts, with source, verification date, reward unit,
+period, tier, selected groups, known category/MCC rules and explicit end date
+when available. New versions require a new immutable policy ID. Current
+Spark policy ends 2026-12-31; no new rate is assumed afterward. MCC examples
+compiled into the engine are partial; the caller must provide bank-confirmed
+category/eligibility for other MCCs. It is not an eligibility guarantee.
+Commercial/agency and fraudulent/non-personal activity is not automatically
+entitled to rewards. Never advise splitting or misclassifying transactions.
+
+- get_reward_policies: review the eight versioned programs.
+- get_reward_overview: read each card's selected cycle, bank observations and
+  forecast; missing historical coverage, conflicting eligibility or refunds
+  result in a null estimate. The known amount is conditional, not a lower
+  bound or cash. Rewards posted during a cycle can relate to a prior cycle.
+- update_reward_cycle: after owner confirms the actual cycle and dated bank
+  progress, record the setup with ledger write scope, expectedRevision and
+  idempotencyKey. An inclusive baseline with unknown buckets must be null,
+  not zero. Use actual cycle dates, not a guessed statement day. Keep distinct
+  cumulative qualifying spend and reward cap usage.
+- update_reward_fact: associate actual bank posting/classification to an
+  existing purchase (not opening balances or payments). Mark unverified facts
+  unknown, and record bank-confirmed chronological day order for Cake.
+- estimate_reward: simulate one hypothetical purchase after the inclusive
+  baseline in a configured cycle. No ledger write, no bank credit or
+  guarantee. If the estimate is incomplete, the conditional value can
+  overestimate actual rewards.
+- record_cashback_reversal: record only actual reward clawback to card/cash.
+  This is not a purchase refund. Points-only adjustments update bank
+  observations instead, and never change cash.
+
+The reward metadata is optional in existing ledger JSON and backups.
+It shares the existing guarded ledger revision, but does not modify cash,
+debt, fee, spending or receivables. Only actual recorded cashback/reversals
+change balances. Net ledger assets include opening wealth, not just reward profit.
+Historical unobserved card statements cannot be recovered from outstanding debt.
+
+## Dedicated credit fund
+
+Use record_self_purchase for a purchase for the owner, rather than the
+legacy record_expense. It raises card debt and a separate own-funding claim.
+Use list_self_funding to distinguish outstanding owner funding from third-party
+receivables. Record actual debit transfers with record_self_topup against the
+specific purchase; if a later merchant refund creates excess owner funding,
+use record_self_topup_return for the actual transfer back. Neither is profit.
+Use record_capital_flow for capital contributed or returned, and
+record_profit_draw for actual retained profit withdrawn. No tool moves money
+at the bank. All new writes use ledger:write, expectedRevision and idempotency.
+
+Net assets = cash + remaining third-party receivables + own funding due +
+card credit balances - outstanding card debt - own funding surplus.
+Retained profit = actual cashback less reversals, net commission and card
+fees, less profit withdrawn, since ledger opening. Withdrawable profit is
+limited by retained profit and cash remaining after reserving known card debt
+and refundable own funding surplus; unknown debt prevents a confirmed amount.
+Opening capital and legacy records are preserved, not reclassified.
+Personal budgets and cash spending are legacy compatibility only.
