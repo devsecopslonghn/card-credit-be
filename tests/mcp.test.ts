@@ -259,15 +259,33 @@ test('route-scoped limiter runs before OAuth, caps invalid tokens and recovers a
   assert.equal((await record()).revision, 1);
 });
 
-test('clearing the last profile field removes only the optional profile', async t => {
-  const { connect, record } = await fixture(t);
+test('partial profile clears preserve omitted fields and final removal survives reload and retry', async t => {
+  const { connect, record, restart } = await fixture(t);
   const client = await connect(write);
   const initial = await record();
-  await run(client, 'update_card_profile', { cardId: 'sample', expectedRevision: 1,
-    idempotencyKey: 'add-issuer', issuer: 'Ngân hàng mẫu' });
-  const clear = { cardId: 'sample', expectedRevision: 2, idempotencyKey: 'clear-issuer', issuer: null };
-  await run(client, 'update_card_profile', clear);
-  await run(client, 'update_card_profile', clear);
-  assert.deepEqual(await record(), { ...initial, revision: 3 });
-  assert.equal((await run(client, 'get_card_profile', { cardId: 'sample' })).profile, null);
+  const name = 'update_card_profile';
+  const card = { cardId: 'sample' };
+  const add = { ...card, expectedRevision: 1, idempotencyKey: 'add-profile', issuer: 'Ngân hàng mẫu', product: 'Thẻ xanh' };
+  assert.equal((await run(client, name, add)).revision, 2);
+  const partial = { ...card, expectedRevision: 2, idempotencyKey: 'clear-issuer', issuer: null };
+  assert.equal((await run(client, name, partial)).revision, 3);
+  const saved = await record();
+  const profile = saved.ledger.cards[0].profile;
+  assert.equal(profile?.issuer, null);
+  assert.equal(profile?.product, add.product);
+  assert.deepEqual((await run(client, 'get_card_profile', card)).profile, profile);
+
+  const clear = { ...card, expectedRevision: 3, idempotencyKey: 'clear-product', product: null };
+  for (const args of [{ ...clear, expectedRevision: 2 }, { ...clear, idempotencyKey: partial.idempotencyKey }]) {
+    assert.equal((await client.callTool({ name, arguments: args })).isError, true);
+  }
+  assert.deepEqual(await record(), saved);
+  assert.equal((await run(client, name, clear)).revision, 4);
+  await restart();
+  const reconnected = await connect(write);
+  const retry = await run(reconnected, name, clear);
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.recordedRevision, 4);
+  assert.deepEqual(await record(), { ...initial, revision: 4 });
+  assert.equal((await run(reconnected, 'get_card_profile', card)).profile, null);
 });
