@@ -187,6 +187,7 @@ const tools = [
       if (!Object.keys(fields).length) throw new ToolError('Supply at least one profile field.');
       card.profile = { issuer: null, product: null, artUrl: null, terms: null, sourceUrl: null,
         verifiedOn: null, notes: null, ...card.profile, ...fields };
+      if (Object.values(card.profile).every(value => value === null)) delete card.profile;
       return card.id;
     }
   })
