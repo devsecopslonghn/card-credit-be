@@ -63,7 +63,7 @@ async function fixture(t: TestContext, requestOfflineAccess = false) {
         ...(token ? { authorization: 'Bearer ' + token } : {}), ...extra }, body: JSON.stringify(body)
     });
   }
-  return { provider, connect, record, post, restart, base };
+  return { provider, connect, record, post, restart, get base() { return base; } };
 }
 
 async function run(client: Client, name: string, args: Record<string, unknown> = {}) {
@@ -99,9 +99,9 @@ test('MCP discovery, OAuth isolation, read-only SDK tools and scope challenge ov
   assert.equal((await fetch(base + '/mcp', { headers: { authorization: 'Bearer ' + auth } })).status, 405);
   const client = await connect(read);
   const catalog = (await client.listTools()).tools;
-  assert.equal(catalog.length, 15);
-  assert.equal(catalog.filter(x => x.annotations?.readOnlyHint).length, 6);
-  for (const tool of catalog) {
+  assert.equal(catalog.length, 18);
+  assert.equal(catalog.filter(x => x.annotations?.readOnlyHint).length, 7);
+  for (const tool of catalog.filter(x => !x.name.includes('_glance_link'))) {
     const writable = !tool.annotations?.readOnlyHint;
     assert.equal(tool.annotations?.openWorldHint, false);
     assert.equal(tool.annotations?.idempotentHint, true);
@@ -294,12 +294,83 @@ test('offline consent is advertised per tool without changing ledger permissions
   const { connect, post, provider, base } = await fixture(t, true);
   const client = await connect(read);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 15);
+  assert.equal(tools.length, 18);
   for (const tool of tools) {
-    const scopes = tool.annotations?.readOnlyHint ? [read] : [read, 'ledger:write'];
+    const scopes = tool.name.includes('_glance_link') ? [read, 'glance:manage'] : tool.annotations?.readOnlyHint ? [read] : [read, 'ledger:write'];
     assert.deepEqual(tool._meta?.securitySchemes, [{ type: 'oauth2', scopes: [...scopes, 'offline_access'] }]);
   }
   assert.deepEqual((await (await fetch(base + metadata)).json()).scopes_supported, [read]);
   assert.equal((await post(call('list_cards'), await provider.token('offline_access'))).status, 401);
   assert.equal((await post(call('record_card_payment'), await provider.token(read + ' offline_access'))).status, 403);
+});
+
+test('private dashboard link lifecycle needs its own OAuth scope, works across web/MCP and does not change the ledger', async t => {
+  const f = await fixture(t);
+  const { provider, post, connect, record } = f;
+  const management = read + ' glance:manage';
+  const before = await record();
+  const statusName = 'get_glance_link_status', issueName = 'issue_glance_link', revokeName = 'revoke_glance_link';
+  const caller = await connect(management);
+  const listed = (await caller.listTools()).tools.filter(x => x.name.includes('_glance_link'));
+  assert.equal(listed.length, 3);
+  for (const descriptor of listed) {
+    assert.deepEqual(descriptor._meta?.securitySchemes, [{ type: 'oauth2', scopes: [read, 'glance:manage'] }]);
+    assert.equal(descriptor.annotations?.readOnlyHint, descriptor.name === statusName);
+    assert.equal(descriptor.annotations?.destructiveHint, descriptor.name !== statusName);
+    for (const scope of [read, write, read + ' glance:manage:other']) {
+      const result = await post(call(descriptor.name), await provider.token(scope));
+      assert.equal(result.status, 403);
+      assert.match(result.headers.get('www-authenticate')!, /insufficient_scope.*ledger:read glance:manage/);
+    }
+  }
+  assert.equal((await post(call('record_expense'), await provider.token(management))).status, 403);
+  let status = await run(caller, statusName);
+  assert.equal(status.active, false);
+  assert.equal(status.generation, 0);
+  for (const args of [{}, { expectedGeneration: 9 }, { expectedGeneration: 0, unknown: true }]) {
+    assert.equal((await caller.callTool({ name: issueName, arguments: args })).isError, true);
+  }
+  const issue = await run(caller, issueName, { expectedGeneration: 0 });
+  assert.equal(issue.generation, 1);
+  assert.equal(issue.active, true);
+  const link = new URL(String(issue.link));
+  assert.equal(link.origin, new URL(provider.config.resource).origin);
+  assert.equal(link.pathname, '/glance');
+  assert.equal(link.search, '');
+  assert.match(link.hash, /^#ccg_[A-Za-z0-9_-]{43}$/);
+  const view = { authorization: 'Bearer ' + link.hash.slice(1) };
+  const readView = await fetch(f.base + '/api/glance', { headers: view });
+  assert.equal(readView.status, 200);
+  assert.equal((await readView.json()).freeCash, 35000);
+  assert.equal((await fetch(f.base + '/api/ledger', { headers: view })).status, 401);
+  assert.equal((await post(call(statusName), link.hash.slice(1))).status, 401);
+  status = await run(caller, statusName);
+  assert.equal(status.generation, 1);
+  assert.ok(!('link' in status) && !('token' in status));
+  for (const args of [{ expectedGeneration: 0 }, { expectedGeneration: 1 }, { expectedGeneration: 0, replaceExisting: true }]) {
+    assert.equal((await caller.callTool({ name: issueName, arguments: args })).isError, true);
+  }
+  assert.equal((await fetch(f.base + '/api/glance', { headers: view })).status, 200);
+  // Owner website rotates the shared capability and invalidates the MCP-issued link.
+  const web = await fetch(f.base + '/api/glance-access', { method: 'POST', headers: owner, body: '{}' });
+  assert.equal(web.status, 200);
+  const existing = await web.json();
+  assert.equal(existing.generation, 2);
+  assert.equal((await fetch(f.base + '/api/glance', { headers: view })).status, 401);
+  assert.equal((await caller.callTool({ name: revokeName, arguments: { expectedGeneration: 1 } })).isError, true);
+  await f.restart();
+  const again = await f.connect(management);
+  assert.equal((await run(again, statusName)).generation, 2);
+  assert.equal((await fetch(f.base + '/api/glance', { headers: { authorization: 'Bearer ' + existing.token } })).status, 200);
+  const rotated = await run(again, issueName, { expectedGeneration: 2, replaceExisting: true });
+  assert.equal(rotated.generation, 3);
+  assert.equal((await fetch(f.base + '/api/glance', { headers: { authorization: 'Bearer ' + existing.token } })).status, 401);
+  const latestView = { authorization: 'Bearer ' + new URL(String(rotated.link)).hash.slice(1) };
+  assert.equal((await fetch(f.base + '/api/glance', { headers: latestView })).status, 200);
+  const revoked = await run(again, revokeName, { expectedGeneration: 3 });
+  assert.equal(revoked.generation, 4);
+  assert.equal(revoked.active, false);
+  assert.equal((await fetch(f.base + '/api/glance', { headers: latestView })).status, 401);
+  assert.equal((await run(again, revokeName, { expectedGeneration: 4 })).generation, 4);
+  assert.deepEqual(await record(), before);
 });

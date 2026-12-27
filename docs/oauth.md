@@ -63,8 +63,12 @@ previous keys until their access tokens expire.
    resource binding. [Keycloak resource indicators](https://www.keycloak.org/securing-apps/mcp-authz-server)
 4. **Separate read and write.** Create optional OIDC client scopes
    `ledger:read` and `ledger:write` with **Include in token scope** enabled.
-   Attach them only to this client. Grant read initially and require explicit
-   consent to add write. Minimize advertised OIDC scopes and enable those
+   Attach them only to this client. For dashboard management, add optional
+   scope `glance:manage` with Include in token scope enabled, not as a default.
+   Grant read initially and require explicit consent to add ledger write or
+   dashboard management separately. Refresh the private MCP tool list and
+   authorize the additional scope when requested; existing read/write linkage
+   continues to work without it. Minimize advertised OIDC scopes and enable those
    advertised to ChatGPT. Confirm the access token is an RS256 JWT with
    `iss`, `sub`, sole `aud`, integer-second `iat` and `exp`, and space-delimited
    `scope`. Use Keycloak's JWT header with signed `typ=Bearer` payload or the
@@ -127,3 +131,15 @@ at the issuer. Clients may ignore descriptor updates or filter scopes.
 Existing bearer tokens remain valid until expiry. A refresh grant alone never
 authorizes ledger access. Disable this flag to stop advertising it and revoke
 existing offline grants separately at the issuer.
+
+
+## Dashboard management acceptance
+
+In a disposable environment, grant `ledger:read glance:manage` to the owner
+and verify that ordinary ledger writes are still denied without `ledger:write`.
+With read/write only, the three dashboard-management tools must receive 403
+with a challenge for `glance:manage`. Approve a synthetic issue, open the
+fragment URL without a web session, then revoke it and confirm reader HTTP 401.
+Do not rotate or expose real owner links during setup. Grant dashboard scope
+to the intended private ChatGPT/Orca client only. Refresh the tool catalog
+after deploying; a new consent prompt may appear for the additional scope.

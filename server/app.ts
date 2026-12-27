@@ -15,9 +15,9 @@ export function createApp(path: string, options: { accessKey?: string; secureCoo
   const app = Fastify({ bodyLimit: 8 * 1024 * 1024 });
   app.addHook('onClose', async () => db.close());
   app.addHook('onRequest', async (_req, reply) => { reply.header('Cache-Control', 'no-store'); reply.header('X-Content-Type-Options', 'nosniff'); });
-  if (options.mcp) registerMcp(app, db, options.mcp);
   const requireOwner = registerOwnerAuth(app, db, options);
   const glance = glanceAccess(db, options.accessKey ?? '');
+  if (options.mcp) registerMcp(app, db, options.mcp, glance);
   registerGlanceReader(app, db, glance);
   app.get('/api/health', async () => {
     db.prepare('SELECT version FROM schema_migrations LIMIT 1').get();

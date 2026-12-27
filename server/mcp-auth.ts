@@ -48,14 +48,15 @@ export function createMcpAuth(config: McpConfig) {
     bearer_methods_supported: ['header'],
     scopes_supported: ['ledger:read']
   };
-  function challenge(write = false) {
+  function challenge(write: boolean | 'glance' = false) {
     const prefix = 'Bearer resource_metadata="' + discovery + '", ';
+    if (write === 'glance') return prefix + 'error="insufficient_scope", scope="ledger:read glance:manage", error_description="Grant dashboard link management separately"';
     return prefix + (write
       ? 'error="insufficient_scope", scope="ledger:read ledger:write", error_description="Grant write access to update the ledger"'
       : 'scope="ledger:read"');
   }
 
-  async function verify(authorization: string | undefined): Promise<{ canWrite: boolean } | null> {
+  async function verify(authorization: string | undefined): Promise<{ canWrite: boolean; canManageGlance: boolean } | null> {
     const token = /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/i.exec(authorization ?? '')?.[1];
     if (!token) return null;
     try {
@@ -77,7 +78,7 @@ export function createMcpAuth(config: McpConfig) {
           (payload.token_use !== undefined && payload.token_use !== 'access') || payload.cnf !== undefined) return null;
       if (typeof payload.scope !== 'string' || !/^[!-~]+(?: [!-~]+)*$/.test(payload.scope)) return null;
       const scopes = new Set(payload.scope.split(' '));
-      return scopes.has('ledger:read') ? { canWrite: scopes.has('ledger:write') } : null;
+      return scopes.has('ledger:read') ? { canWrite: scopes.has('ledger:write'), canManageGlance: scopes.has('glance:manage') } : null;
     } catch {
       // Treat invalid signatures, unknown keys and unavailable JWKS identically.
       // Verification exceptions may contain the token's private claims.

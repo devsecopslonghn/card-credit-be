@@ -63,7 +63,7 @@ Asia/Ho_Chi_Minh. Amounts are integer VND. Missing values remain unknown.
 | `update_payment_due` | Replace one statement observation only after the owner confirms all three fields. |
 | `update_card_profile` | Patch supplied product fields on one card. Null clears a field. |
 
-Every write requires both scopes, `expectedRevision` and a fresh
+Every ledger write requires both ledger scopes, `expectedRevision` and a fresh
 `idempotencyKey` (use a random UUID for a new action). A synthetic call for
 an existing card might use the following arguments.
 
@@ -110,7 +110,7 @@ Terms are owner-provided reference text. They never generate rewards.
 
 The profile belongs to the stable card ID and is optional in existing ledgers
 and backups. No MCP tool can replace or export a ledger, delete entries,
-change the opening snapshot, manage users or issue credentials. Use the owner
+change the opening snapshot, manage users or issue bank/owner/OAuth credentials. The separately consented dashboard tools below issue only the revocable quick-view capability. Use the owner
 UI for those ledger edits it supports. Never enter payment numbers, bank
 credentials, PINs, security codes, OTPs or personal card photos. Pattern
 checks are a safeguard and cannot identify every secret.
@@ -119,3 +119,30 @@ Run `npm ci` and `./.agent/gates/verify.sh` locally. The tests use the official
 SDK over loopback, temporary SQLite files, generated signing keys and an
 ephemeral local JWKS endpoint. They require no provider account, bank access
 or production environment. They do not exercise a hosted OAuth consent flow.
+
+
+## Private dashboard link management
+
+The owner may separately grant `glance:manage`, together with `ledger:read`.
+A normal `ledger:write` token is insufficient, and a management-only grant
+does not permit ledger writes. Tool-level OAuth metadata requests the optional
+scope; baseline discovery remains read-only.
+
+- `get_glance_link_status` returns whether a link exists and its independent
+  generation, never the link. No existing link can be recovered.
+- `issue_glance_link` takes the latest `expectedGeneration` and optional
+  `replaceExisting` (default false). Obtain explicit owner confirmation before
+  issuing or replacing. Return the full link only in the owner's private
+  conversation, never in a public/group message, repository, or log.
+- `revoke_glance_link` takes the latest `expectedGeneration`; confirm the
+  revocation with the owner. Website and MCP use the same capability.
+
+Issue/rotation increments the generation; revocation also increments when
+a link exists. A simultaneous or repeated operation with a stale generation
+fails, so a lost response cannot accidentally replace a link on retry.
+The new random secret is returned exactly once, stored only as a digest, and
+cannot be recovered. If the issue response was lost, check status and get new
+explicit confirmation before replacing it. These operations never change the
+ledger revision. Anyone with the issued link can view the minimized dashboard;
+the owner can revoke it immediately. No bank payment or authentication
+credentials are involved.

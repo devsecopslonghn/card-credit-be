@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { createHmac, randomBytes } from 'node:crypto';
 import { createApp } from '../server/app.js';
 import { todayVN, type Ledger } from '../shared/domain.js';
 
@@ -76,4 +78,23 @@ test('glance reader has a bounded independent rate limit', async t => {
   assert.equal((await app.inject('/api/glance')).statusCode, 429);
   assert.equal((await app.inject('/api/health')).statusCode, 200);
   assert.equal((await app.inject({ url: '/api/ledger', headers: auth })).statusCode, 200);
+});
+
+
+test('adopts an existing pre-generation dashboard link without rotating it', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'glance-upgrade-'));
+  const path = join(dir, 'ledger.sqlite');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = new DatabaseSync(path);
+  const token = 'ccg_' + randomBytes(32).toString('base64url');
+  const digest = createHmac('sha256', ownerKey).update('card-credit-glance-v1\0' + token).digest('hex');
+  db.exec('CREATE TABLE glance_access (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL, created_at TEXT NOT NULL)');
+  db.prepare('INSERT INTO glance_access VALUES (1, ?, ?)').run(digest, new Date().toISOString());
+  db.close();
+  const app = createApp(path, { accessKey: ownerKey });
+  t.after(() => app.close());
+  const status = (await app.inject({ url: '/api/glance-access', headers: auth })).json();
+  assert.equal(status.active, true);
+  assert.equal(status.generation, 1);
+  assert.equal((await app.inject({ url: '/api/glance', headers: { authorization: 'Bearer ' + token } })).statusCode, 200);
 });
