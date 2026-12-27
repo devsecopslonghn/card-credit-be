@@ -258,3 +258,16 @@ test('route-scoped limiter runs before OAuth, caps invalid tokens and recovers a
   assert.equal(recovered.headers.get('x-ratelimit-remaining'), '119');
   assert.equal((await record()).revision, 1);
 });
+
+test('clearing the last profile field removes only the optional profile', async t => {
+  const { connect, record } = await fixture(t);
+  const client = await connect(write);
+  const initial = await record();
+  await run(client, 'update_card_profile', { cardId: 'sample', expectedRevision: 1,
+    idempotencyKey: 'add-issuer', issuer: 'Ngân hàng mẫu' });
+  const clear = { cardId: 'sample', expectedRevision: 2, idempotencyKey: 'clear-issuer', issuer: null };
+  await run(client, 'update_card_profile', clear);
+  await run(client, 'update_card_profile', clear);
+  assert.deepEqual(await record(), { ...initial, revision: 3 });
+  assert.equal((await run(client, 'get_card_profile', { cardId: 'sample' })).profile, null);
+});
