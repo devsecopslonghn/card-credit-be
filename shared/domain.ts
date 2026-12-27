@@ -1,6 +1,17 @@
 export interface Greeting { message: string }
 
 export type DebtBasis = 'outstanding' | 'used-limit' | 'unknown';
+// Public product references attached to the ledger card's stable ID.
+// An absent profile is the original v1 representation, including backup checksums.
+export interface CardProfile {
+  issuer: string | null;
+  product: string | null;
+  artUrl: string | null;
+  terms: string | null;
+  sourceUrl: string | null;
+  verifiedOn: string | null;
+  notes: string | null;
+}
 export interface Card {
   id: string;
   name: string;
@@ -10,6 +21,7 @@ export interface Card {
   dueDate: string | null;
   dueAmount: number | null;
   dueAsOf: string | null;
+  profile?: CardProfile;
 }
 
 export const entryKinds = ['personal', 'for_other', 'opening_receivable', 'reimbursement', 'cashback_card', 'cashback_cash', 'card_payment', 'card_fee', 'cash_income', 'cash_expense', 'cash_adjustment', 'card_adjustment', 'refund'] as const;

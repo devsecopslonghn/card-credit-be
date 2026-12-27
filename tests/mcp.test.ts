@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createApp } from '../server/app.js';
+import { createProvider } from './mcp-fixture.js';
+import { type LedgerRecord, type Ledger, todayVN } from '../shared/domain.js';
+
+const synthetic = 'synthetic-browser-api-test-access-only';
+const owner = { authorization: 'Bearer ' + synthetic, 'content-type': 'application/json' };
+const ledger: Ledger = {
+  openingDate: '2024-01-01', openingCash: 40000, monthlyPersonalBudget: 2500, entries: [],
+  cards: [{ id: 'sample', name: 'Thẻ mẫu', openingDebt: 5000, debtBasis: 'outstanding',
+    statementDay: null, dueDate: null, dueAmount: null, dueAsOf: null }]
+};
+const metadata = '/.well-known/oauth-protected-resource';
+const read = 'ledger:read', write = 'ledger:read ledger:write';
+const call = (name: string, args: object = {}) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+
+async function fixture(t: TestContext) {
+  const provider = await createProvider();
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-synthetic-'));
+  const path = join(dir, 'test.sqlite');
+  // Start from a populated web ledger without any MCP tables or profile fields.
+  let app = createApp(path, { accessKey: synthetic });
+  assert.equal((await app.inject(metadata)).statusCode, 404);
+  assert.equal((await app.inject('/mcp')).statusCode, 404);
+  assert.equal((await app.inject({ method: 'PUT', url: '/api/ledger', headers: owner, payload: { revision: 0, ledger } })).statusCode, 200);
+  const clients: Client[] = [];
+  t.after(async () => {
+    await Promise.all(clients.map(c => c.close()));
+    await app.close();
+    await provider.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let base = '';
+  async function restart() {
+    await app.close();
+    app = createApp(path, { accessKey: synthetic, mcp: provider.config });
+    base = await app.listen({ host: '127.0.0.1', port: 0 });
+  }
+  await restart();
+  async function connect(scope: string) {
+    const client = new Client({ name: 'synthetic-client', version: '1.0.0' });
+    clients.push(client);
+    await client.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), {
+      requestInit: { headers: { authorization: 'Bearer ' + await provider.token(scope) } }
+    }));
+    assert.equal(client.getServerVersion()?.name, 'card-credit');
+    return client;
+  }
+  async function record(): Promise<LedgerRecord> {
+    const response = await fetch(base + '/api/ledger', { headers: owner });
+    assert.equal(response.status, 200);
+    return await response.json() as LedgerRecord;
+  }
+  async function post(body: unknown, token = '', extra: Record<string,string> = {}) {
+    return fetch(base + '/mcp', {
+      method: 'POST', headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json',
+        ...(token ? { authorization: 'Bearer ' + token } : {}), ...extra }, body: JSON.stringify(body)
+    });
+  }
+  return { provider, connect, record, post, restart, base };
+}
+
+async function run(client: Client, name: string, args: Record<string, unknown> = {}) {
+  const res = await client.callTool({ name, arguments: args });
+  assert.ok(!res.isError, JSON.stringify(res.content));
+  assert.ok(res.structuredContent);
+  return res.structuredContent as Record<string, unknown>;
+}
+
+test('MCP discovery, OAuth isolation, read-only SDK tools and scope challenge over real HTTP', async t => {
+  const { base, connect, provider, post, record } = await fixture(t);
+  const auth = await provider.token(read);
+  for (const suffix of ['', '/mcp']) {
+    const res = await fetch(base + metadata + suffix);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { resource: provider.config.resource, authorization_servers: [provider.config.issuer],
+      bearer_methods_supported: ['header'], scopes_supported: [read] });
+  }
+  const session = await fetch(base + '/api/session', { method: 'POST', headers: owner, body: JSON.stringify({ token: synthetic }) });
+  const cookie = session.headers.get('set-cookie')!.split(';')[0];
+  for (const token of ['', synthetic, await provider.token(write, { sub: 'someone-else' }),
+    await provider.token(write, { aud: 'https://unrelated.example/mcp' }), await provider.token(write, { exp: 1 })]) {
+    const response = await post(call('list_cards'), token, { cookie });
+    assert.equal(response.status, 401);
+    assert.match(response.headers.get('www-authenticate')!, /oauth-protected-resource\/mcp/);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.doesNotMatch(await response.text(), /Thẻ mẫu|40000|synthetic-owner/);
+  }
+  assert.equal((await fetch(base + '/api/ledger', { headers: { authorization: 'Bearer ' + auth } })).status, 401);
+  assert.equal((await post(call('list_cards'), auth, { origin: 'https://foreign.example' })).status, 403);
+  assert.equal((await post([call('list_cards')], auth)).status, 400);
+  assert.equal((await post({ ...call('record_card_payment'), id: undefined }, auth)).status, 400);
+  assert.equal((await fetch(base + '/mcp', { headers: { authorization: 'Bearer ' + auth } })).status, 405);
+  const client = await connect(read);
+  const catalog = (await client.listTools()).tools;
+  assert.equal(catalog.length, 15);
+  assert.equal(catalog.filter(x => x.annotations?.readOnlyHint).length, 6);
+  for (const tool of catalog) {
+    const writable = !tool.annotations?.readOnlyHint;
+    assert.equal(tool.annotations?.openWorldHint, false);
+    assert.equal(tool.annotations?.idempotentHint, true);
+    assert.equal(tool.annotations?.destructiveHint, tool.name.startsWith('update_'));
+    assert.deepEqual(tool._meta?.securitySchemes, [{ type: 'oauth2', scopes: writable ? [read, 'ledger:write'] : [read] }]);
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    if (!writable) continue;
+    assert.ok(tool.inputSchema.required?.includes('expectedRevision'));
+    assert.ok(tool.inputSchema.required?.includes('idempotencyKey'));
+    const denied = await post(call(tool.name), auth);
+    assert.equal(denied.status, 403);
+    const challenge = denied.headers.get('www-authenticate')!;
+    assert.match(challenge, /insufficient_scope.*ledger:write.*error_description/);
+    assert.deepEqual((await denied.json()).result._meta['mcp/www_authenticate'], [challenge]);
+  }
+  assert.ok(!catalog.some(t => /delete|reset|replace|restore|export|admin|session/.test(t.name)));
+  const overview = await run(client, 'get_overview');
+  assert.equal(overview.freeCash, 35000);
+  assert.ok(!('entries' in overview));
+  assert.deepEqual(await record(), { revision: 1, ledger });
+});
+
+test('SDK writes preserve money semantics and deduplicate across concurrent requests and restarts', async t => {
+  const { connect, record, restart, base } = await fixture(t);
+  let client = await connect(write);
+  const args = { cardId: 'sample', amount: 10000, commission: 1000, note: 'Vé tàu', expectedRevision: 1, idempotencyKey: 'purchase-01' };
+  const results = await Promise.all([run(client, 'record_purchase_for_other', args), run(client, 'record_purchase_for_other', args)]);
+  assert.equal(results.filter(r => r.duplicate).length, 1);
+  const purchaseId = results[0].resultId;
+  assert.equal(purchaseId, results[1].resultId);
+  assert.equal((await record()).ledger.entries.length, 1);
+  const conflict = await client.callTool({ name: 'record_purchase_for_other', arguments: { ...args, amount: 5000 } });
+  assert.equal(conflict.isError, true);
+  const stale = await client.callTool({ name: 'record_card_payment', arguments: {
+    expectedRevision: 1, idempotencyKey: 'stale-001', cardId: 'sample', amount: 1
+  } });
+  assert.equal(stale.isError, true);
+  const web = await fetch(base + '/api/ledger', { method: 'PUT', headers: owner, body: JSON.stringify({ revision: 1, ledger }) });
+  assert.equal(web.status, 409);
+  await restart();
+  client = await connect(write);
+  assert.equal((await run(client, 'record_purchase_for_other', args)).duplicate, true);
+  let revision = 2;
+  const book = async (name: string, fields: Record<string, unknown>) => {
+    const result = await run(client, name, { ...fields, expectedRevision: revision, idempotencyKey: 'operation-' + revision });
+    assert.equal(result.revision, ++revision);
+    return result.resultId;
+  };
+  await book('record_reimbursement', { amount: 4000, purchaseId });
+  const partial = await run(client, 'list_receivables', { query: 've tau' });
+  assert.deepEqual(partial.items, [{ purchaseId, cardId: 'sample', date: todayVN(), note: 'Vé tàu', expected: 9000, received: 4000, remaining: 5000 }]);
+  const excess = await client.callTool({ name: 'record_reimbursement', arguments: {
+    amount: 5001, purchaseId, expectedRevision: revision, idempotencyKey: 'operation-' + revision
+  } });
+  assert.equal(excess.isError, true);
+  assert.equal((await record()).revision, revision);
+  await book('record_reimbursement', { amount: 5000, purchaseId });
+  assert.deepEqual((await run(client, 'list_receivables')).items, []);
+  const cardId = 'sample';
+  await book('record_cashback', { cardId, destination: 'card', amount: 2000 });
+  await book('record_cashback', { cardId, destination: 'cash', amount: 700 });
+  await book('record_card_fee', { cardId, amount: 200 });
+  await book('update_payment_due', { cardId, dueDate: todayVN(), dueAsOf: todayVN(), dueAmount: 3500 });
+  assert.equal((await run(client, 'get_overview')).freeCash, 36500);
+  await book('record_card_payment', { cardId, amount: 8000 });
+  assert.equal((await run(client, 'get_overview')).freeCash, 36500);
+  const original = await book('record_expense', { cardId, method: 'card', amount: 1200 });
+  await book('record_expense', { method: 'cash', amount: 1300 });
+  await book('record_refund', { purchaseId: original, amount: 600 });
+  const final = await run(client, 'get_overview');
+  assert.equal(final.cash, 40400);
+  assert.equal(final.remainingBudget, 600);
+  assert.equal(final.knownDebt, 5800);
+  assert.equal(final.freeCash, 34600);
+  assert.deepEqual(final.monthly, { personalSpend: 1900, thirdPartySpend: 10000, reimbursements: 9000, cashback: 2700, commission: 1000, cardFees: 200, netCashback: 1500 });
+  assert.deepEqual((await run(client, 'list_payments_due')).items, [{ cardId, name: 'Thẻ mẫu', dueDate: todayVN(), dueAsOf: todayVN(), dueAmount: 3500, verified: true }]);
+  const matches = await run(client, 'search_transactions', { kind: 'reimbursement', cardId, limit: 1 });
+  assert.equal(matches.nextOffset, 1);
+  assert.equal((await record()).revision, revision);
+});
+
+test('profile validation, bounded results, no arbitrary ledger writes and no legacy data loss', async t => {
+  const { connect, record, base } = await fixture(t);
+  const invalidProfile = { ...ledger, cards: [{ ...ledger.cards[0], name: '0'.repeat(16) }] };
+  const rejected = await fetch(base + '/api/ledger', {
+    method: 'PUT', headers: owner, body: JSON.stringify({ revision: 1, ledger: invalidProfile })
+  });
+  assert.equal(rejected.status, 400);
+  const client = await connect(write);
+  const profile = { cardId: 'sample', expectedRevision: 1, idempotencyKey: 'profile-001', issuer: 'Ngân hàng mẫu',
+    product: 'Thẻ xanh', terms: 'Điều kiện mẫu', artUrl: 'https://issuer.example/art.png',
+    sourceUrl: 'https://issuer.example/product', verifiedOn: todayVN() };
+  for (const invalid of [{ sourceUrl: null }, { verifiedOn: '2099-01-01' }, { notes: 'OTP: do not store' },
+    { artUrl: 'data:image/png;base64,invalid' }, { artUrl: 'https://localhost/a' }, { artUrl: 'https://127.0.0.1/a' },
+    { artUrl: 'https://issuer.example/private?key=test' }, { sourceUrl: 'javascript:void(0)' },
+    { notes: '0'.repeat(16) }, { openingDebt: 123 }, { idempotencyKey: undefined }, { expectedRevision: undefined }]) {
+    const bad = await client.callTool({ name: 'update_card_profile', arguments: { ...profile, ...invalid } });
+    assert.equal(bad.isError, true);
+  }
+  assert.equal((await client.callTool({ name: 'search_transactions', arguments: { limit: 21 } })).isError, true);
+  assert.deepEqual(await record(), { revision: 1, ledger });
+  await run(client, 'update_card_profile', profile);
+  await run(client, 'update_card_profile', { cardId: 'sample', notes: 'Test', expectedRevision: 2, idempotencyKey: 'profile-002' });
+  const card = await run(client, 'get_card_profile', { cardId: 'sample' });
+  const saved = await record();
+  assert.equal(saved.revision, 3);
+  assert.equal(saved.ledger.cards[0].openingDebt, 5000);
+  assert.deepEqual(card.profile, saved.ledger.cards[0].profile);
+  assert.equal(saved.ledger.cards[0].profile?.artUrl, profile.artUrl);
+  assert.equal((await run(client, 'list_cards', { query: 'the xanh' })).nextOffset, null);
+  assert.equal(((await run(client, 'list_cards', { query: 'the xanh' })).items as unknown[]).length, 1);
+  assert.equal((await run(client, 'get_overview')).freeCash, 35000);
+});
+
+test('MCP write and request budgets ignore token rotation and forwarded addresses', async t => {
+  const { provider, post, record } = await fixture(t);
+  const token = await provider.token(write);
+  const invalid = call('record_expense', {});
+  for (let i = 0; i < 30; i++) assert.equal((await post(invalid, token)).status, 200);
+  const limited = await post(invalid, await provider.token(write), { 'x-forwarded-for': '192.0.2.1' });
+  assert.equal(limited.status, 429);
+  assert.ok(limited.headers.get('retry-after'));
+  assert.equal((await post(call('get_overview'), token)).status, 200);
+  for (let i = 0; i < 88; i++) assert.equal((await post(call('get_overview'))).status, 401);
+  assert.equal((await post(call('get_overview'), token)).status, 429);
+  assert.equal((await record()).revision, 1);
+});

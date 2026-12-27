@@ -38,3 +38,16 @@ database before any production data entry, and maintain volume backups too.
 `npm run check` runs lint, types, tests and build. Release via master CI and a
 separate chart PR pinned to release metadata; don't introduce real data until
 owner access and backup/restore have been independently checked in the target.
+
+## Optional private MCP integration
+
+See [the tool contract](docs/mcp.md) and [OAuth setup](docs/oauth.md).
+The HTTP endpoint and its discovery routes are absent by default. MCP uses
+an external identity provider and never accepts the web key or cookie.
+The MCP SDK implements Streamable HTTP, jose verifies signed access tokens,
+and Zod provides strict inputs and the matching JSON schemas.
+
+Card profiles are optional fields attached to stable card IDs. Legacy data
+and backup shapes remain valid. The server never fetches product links.
+Run the normal verification gate for synthetic MCP client, HTTP and SQLite
+tests. Use no production database, identity, card number or bank secret.
