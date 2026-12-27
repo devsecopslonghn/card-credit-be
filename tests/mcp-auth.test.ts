@@ -33,6 +33,7 @@ test('MCP is opt-in, validates the complete TLS configuration and fails closed',
   });
   assert.equal(challenge(), 'Bearer resource_metadata="https://ledger.example.test/.well-known/oauth-protected-resource/mcp", scope="ledger:read"');
   assert.match(challenge(true), /error="insufficient_scope", scope="ledger:read ledger:write"/);
+  assert.match(challenge('glance'), /insufficient_scope.*ledger:read glance:manage/);
   assert.match(challenge(true), /error_description="[^"]+"/);
 });
 
@@ -42,12 +43,14 @@ test('only explicit access tokens with the exact owner, resource, lifetime and s
   const { verify } = createMcpAuth(config);
   const read = 'ledger:read';
   const write = 'ledger:read ledger:write';
-  assert.deepEqual(await verify('Bearer ' + await token(read)), { canWrite: false });
-  assert.deepEqual(await verify('Bearer ' + await token('openid ledger:write ledger:read')), { canWrite: true });
-  assert.deepEqual(await verify('Bearer ' + await token('ledger:read ledger:write:other')), { canWrite: false });
+  assert.deepEqual(await verify('Bearer ' + await token(read)), { canWrite: false, canManageGlance: false });
+  assert.deepEqual(await verify('Bearer ' + await token('openid ledger:write ledger:read')), { canWrite: true, canManageGlance: false });
+  assert.deepEqual(await verify('Bearer ' + await token('ledger:read ledger:write:other')), { canWrite: false, canManageGlance: false });
   const alternate = await token(write, { typ: undefined, aud: [config.resource] }, 'at+jwt');
-  assert.deepEqual(await verify('Bearer ' + alternate), { canWrite: true });
-  for (const scope of ['ledger:write', 'openid', 'ledger:read:other', 'ledger:read\tledger:write']) {
+  assert.deepEqual(await verify('Bearer ' + alternate), { canWrite: true, canManageGlance: false });
+  assert.deepEqual(await verify('Bearer ' + await token('ledger:read glance:manage')), { canWrite: false, canManageGlance: true });
+  assert.deepEqual(await verify('Bearer ' + await token('ledger:read glance:manage:other')), { canWrite: false, canManageGlance: false });
+  for (const scope of ['glance:manage', 'ledger:write', 'openid', 'ledger:read:other', 'ledger:read\tledger:write']) {
     assert.equal(await verify('Bearer ' + await token(scope)), null);
   }
 

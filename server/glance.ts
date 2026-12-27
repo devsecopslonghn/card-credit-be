@@ -7,28 +7,63 @@ import type { GlanceOverview } from '../shared/glance.js';
 import { sensitiveText } from '../shared/validation.js';
 import { ledgerStore } from './ledger-store.js';
 
+export class GlanceError extends Error {}
+
 const pattern = /^ccg_[A-Za-z0-9_-]{43}$/;
 
 export function glanceAccess(db: DatabaseSync, ownerKey: string) {
   // One capability, independently revocable. It is not in owner JSON backups.
   // Bind its digest to the owner key so owner-key rotation invalidates old links.
   db.exec('CREATE TABLE IF NOT EXISTS glance_access (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL, created_at TEXT NOT NULL)');
+  // Separate monotonic generation survives revocation. Adopt any existing
+  // link without changing its digest, including a pre-upgrade website link.
+  db.exec('CREATE TABLE IF NOT EXISTS glance_generation (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL); INSERT OR IGNORE INTO glance_generation SELECT 1, CASE WHEN EXISTS(SELECT 1 FROM glance_access WHERE id=1) THEN 1 ELSE 0 END');
+  const generation = db.prepare('SELECT generation FROM glance_generation WHERE id=1');
+  const bump = db.prepare('UPDATE glance_generation SET generation=generation+1 WHERE id=1');
   const enabled = /^[!-~]{32,1024}$/.test(ownerKey);
   const digest = (token: string) => createHmac('sha256', ownerKey).update('card-credit-glance-v1\0' + token).digest();
   const get = db.prepare('SELECT digest, created_at FROM glance_access WHERE id=1');
   const save = db.prepare('INSERT INTO glance_access VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET digest=excluded.digest, created_at=excluded.created_at');
   const remove = db.prepare('DELETE FROM glance_access WHERE id=1');
+  function status() {
+    const row = get.get();
+    return { enabled, active: Boolean(row), createdAt: row ? String(row.created_at) : null,
+      generation: Number(generation.get()?.generation) };
+  }
+  // Atomic guard applies to both web and MCP changes. For a lost issue reply,
+  // a retry at the old generation fails instead of silently replacing a link.
+  function mutate<T>(expected: number | undefined, action: () => T): T {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (expected !== undefined && status().generation !== expected) {
+        throw new GlanceError('Dashboard link state changed. Read status; do not retry a rotation automatically.');
+      }
+      const result = action();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
   return {
-    status() {
-      const row = get.get();
-      return { active: Boolean(row), createdAt: row ? String(row.created_at) : null };
+    status,
+    rotate(expectedGeneration?: number, replaceExisting = true) {
+      return mutate(expectedGeneration, () => {
+        if (!enabled) throw new GlanceError('Private dashboard access is not configured.');
+        if (status().active && !replaceExisting) throw new GlanceError('A link already exists. Confirm replacement with the owner first.');
+        const token = 'ccg_' + randomBytes(32).toString('base64url');
+        save.run(digest(token).toString('hex'), new Date().toISOString());
+        bump.run();
+        return { ...status(), token };
+      });
     },
-    rotate() {
-      const token = 'ccg_' + randomBytes(32).toString('base64url');
-      save.run(digest(token).toString('hex'), new Date().toISOString());
-      return { token };
+    revoke(expectedGeneration?: number) {
+      return mutate(expectedGeneration, () => {
+        if (remove.run().changes) bump.run();
+        return status();
+      });
     },
-    revoke() { remove.run(); return { active: false, createdAt: null }; },
     accepts(header: string | undefined) {
       if (!enabled || typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
       const token = header.slice(7);
