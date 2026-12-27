@@ -4,6 +4,7 @@ import { ledgerStore, safeLabels } from './ledger-store.js';
 import { registerMcp } from './mcp.js';
 import type { McpConfig } from './mcp-auth.js';
 import { registerOwnerAuth } from './auth.js';
+import { glanceAccess, registerGlanceReader } from './glance.js';
 import { emptyLedger, type LedgerRecord, type Greeting } from '../shared/domain.js';
 import { validateRecord } from '../shared/validation.js';
 
@@ -16,6 +17,8 @@ export function createApp(path: string, options: { accessKey?: string; secureCoo
   app.addHook('onRequest', async (_req, reply) => { reply.header('Cache-Control', 'no-store'); reply.header('X-Content-Type-Options', 'nosniff'); });
   if (options.mcp) registerMcp(app, db, options.mcp);
   const requireOwner = registerOwnerAuth(app, db, options);
+  const glance = glanceAccess(db, options.accessKey ?? '');
+  registerGlanceReader(app, db, glance);
   app.get('/api/health', async () => {
     db.prepare('SELECT version FROM schema_migrations LIMIT 1').get();
     return { ok: true };
@@ -24,6 +27,12 @@ export function createApp(path: string, options: { accessKey?: string; secureCoo
   app.register(async (privateApi) => {
     privateApi.addHook('onRequest', requireOwner);
     const store = ledgerStore(db);
+    privateApi.get('/api/glance-access', async () => glance.status());
+    privateApi.post('/api/glance-access', async (req, reply) => {
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return reply.code(415).send({ error: 'JSON required' });
+      return glance.rotate();
+    });
+    privateApi.delete('/api/glance-access', async () => glance.revoke());
     privateApi.get('/api/ledger', async () => store.read());
     privateApi.put('/api/ledger', async (req, reply) => {
       if (!req.headers['content-type']?.startsWith('application/json')) return reply.code(415).send({ error: 'JSON required' });

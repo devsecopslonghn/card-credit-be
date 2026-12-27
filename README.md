@@ -51,3 +51,18 @@ Card profiles are optional fields attached to stable card IDs. Legacy data
 and backup shapes remain valid. The server never fetches product links.
 Run the normal verification gate for synthetic MCP client, HTTP and SQLite
 tests. Use no production database, identity, card number or bank secret.
+
+### Private quick-view dashboard
+
+The normal owner sign-in and OAuth MCP remain unchanged. The owner can create,
+replace, or revoke one independent read-only capability via the authenticated
+owner API (`GET/POST/DELETE /api/glance-access`; POST uses JSON). Its 256-bit
+random secret is shown only once; SQLite stores a digest bound to the owner
+key, outside the ledger JSON. No link exists until the owner creates it.
+An owner-key change or link rotation invalidates old links.
+
+`GET /api/glance` accepts only the dashboard capability as a bearer header;
+it returns a minimized financial summary and card aliases with the last
+statement observations, not the full ledger, IDs, notes, or product metadata.
+It never updates financial records. Use HTTPS, no caching, no public sharing,
+and do not place the capability in URL query strings or logs.
