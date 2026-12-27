@@ -5,6 +5,7 @@ export type McpConfig = {
   issuer: string;
   jwksUrl: string;
   ownerSubject: string;
+  requestOfflineAccess?: boolean;
 };
 
 function endpoint(value: string, allowLoopback = false) {
@@ -27,6 +28,7 @@ function validate(config: McpConfig, localKeys = false): McpConfig {
 export function mcpConfigFromEnv(env: NodeJS.ProcessEnv): McpConfig | undefined {
   if (env.MCP_ENABLED !== 'true') return undefined;
   return validate({
+    requestOfflineAccess: env.MCP_REQUEST_OFFLINE_ACCESS === 'true',
     resource: env.MCP_RESOURCE ?? '',
     issuer: env.MCP_ISSUER ?? '',
     jwksUrl: env.MCP_JWKS_URL ?? '',
