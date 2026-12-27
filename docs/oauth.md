@@ -117,3 +117,13 @@ previous keys until their access tokens expire.
   waiting out the issued access token. Confirm the web ledger remains usable
   with MCP disabled. Local JWKS tests cover token verification only. They
   cannot validate the actual IdP, ingress, ChatGPT callbacks or renewal.
+
+## Optional ChatGPT renewal
+
+Set MCP_REQUEST_OFFLINE_ACCESS=true to include offline_access in OAuth tool
+descriptors for clients that derive consent from selected tools. Default off.
+Refresh tools and reconnect to request new consent. Confirm an offline session
+at the issuer. Clients may ignore descriptor updates or filter scopes.
+Existing bearer tokens remain valid until expiry. A refresh grant alone never
+authorizes ledger access. Disable this flag to stop advertising it and revoke
+existing offline grants separately at the issuer.

@@ -55,12 +55,10 @@ function tool<S extends z.ZodObject>(name: string, description: string, schema: 
   { mode: 'append' | 'update'; run: (ledger: Ledger, args: z.output<S>) => string }) {
   const mode: Mode = operation.mode;
   const write = mode !== 'read';
-  const scopes = write ? ['ledger:read', 'ledger:write'] : ['ledger:read'];
   const descriptor: Tool = {
     name, description,
     inputSchema: z.toJSONSchema(schema, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
-    annotations: { readOnlyHint: !write, destructiveHint: mode === 'update', idempotentHint: true, openWorldHint: false },
-    _meta: { securitySchemes: [{ type: 'oauth2', scopes }] }
+    annotations: { readOnlyHint: !write, destructiveHint: mode === 'update', idempotentHint: true, openWorldHint: false }
   };
   function invoke(store: IntegrationStore, raw: unknown, canWrite: boolean): CallToolResult {
     if (write && !canWrite) return problem('Requires ledger:write.');
@@ -80,7 +78,13 @@ function tool<S extends z.ZodObject>(name: string, description: string, schema: 
       return problem(err instanceof ToolError ? err.message : 'Ledger unavailable. Retry with the same operation ID and arguments.');
     }
   }
-  return { descriptor, invoke, write };
+  function describe(offline = false) {
+    const scopes = write ? ['ledger:read', 'ledger:write'] : ['ledger:read'];
+    if (offline) scopes.push('offline_access');
+    const securitySchemes = [{ type: 'oauth2', scopes }];
+    return { ...descriptor, securitySchemes, _meta: { securitySchemes } };
+  }
+  return { name, describe, invoke, write };
 }
 
 const tools = [
@@ -193,4 +197,4 @@ const tools = [
   })
 ];
 
-export const catalog = new Map(tools.map(t => [t.descriptor.name, t]));
+export const catalog = new Map(tools.map(t => [t.name, t]));

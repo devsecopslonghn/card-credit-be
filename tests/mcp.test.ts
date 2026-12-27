@@ -20,7 +20,7 @@ const metadata = '/.well-known/oauth-protected-resource';
 const read = 'ledger:read', write = 'ledger:read ledger:write';
 const call = (name: string, args: object = {}) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, requestOfflineAccess = false) {
   const provider = await createProvider();
   const dir = mkdtempSync(join(tmpdir(), 'mcp-synthetic-'));
   const path = join(dir, 'test.sqlite');
@@ -39,7 +39,7 @@ async function fixture(t: TestContext) {
   let base = '';
   async function restart() {
     await app.close();
-    app = createApp(path, { accessKey: synthetic, mcp: provider.config });
+    app = createApp(path, { accessKey: synthetic, mcp: { ...provider.config, requestOfflineAccess } });
     base = await app.listen({ host: '127.0.0.1', port: 0 });
   }
   await restart();
@@ -288,4 +288,18 @@ test('partial profile clears preserve omitted fields and final removal survives 
   assert.equal(retry.recordedRevision, 4);
   assert.deepEqual(await record(), { ...initial, revision: 4 });
   assert.equal((await run(reconnected, 'get_card_profile', card)).profile, null);
+});
+
+test('offline consent is advertised per tool without changing ledger permissions', async t => {
+  const { connect, post, provider, base } = await fixture(t, true);
+  const client = await connect(read);
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 15);
+  for (const tool of tools) {
+    const scopes = tool.annotations?.readOnlyHint ? [read] : [read, 'ledger:write'];
+    assert.deepEqual(tool._meta?.securitySchemes, [{ type: 'oauth2', scopes: [...scopes, 'offline_access'] }]);
+  }
+  assert.deepEqual((await (await fetch(base + metadata)).json()).scopes_supported, [read]);
+  assert.equal((await post(call('list_cards'), await provider.token('offline_access'))).status, 401);
+  assert.equal((await post(call('record_card_payment'), await provider.token(read + ' offline_access'))).status, 403);
 });
