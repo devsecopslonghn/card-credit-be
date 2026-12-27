@@ -4,7 +4,7 @@ import { createApp } from './app.js';
 
 const path = process.env.DATABASE_PATH || './data/starter.sqlite';
 mkdirSync(dirname(path), { recursive: true });
-const app = createApp(path);
+const app = createApp(path, { accessKey: process.env.CARD_CREDIT_ACCESS_KEY, secureCookie: process.env.COOKIE_SECURE !== "false" });
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.once(signal, () => void app.close());
 }

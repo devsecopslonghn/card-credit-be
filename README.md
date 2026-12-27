@@ -1,7 +1,23 @@
 # Card Credit API
 
-Node 24.12+, npm ci, npm run dev. GET /api/hello returns the greeting.
-GET /api/health checks SQLite. Only schema_migrations is initialized.
-Use DATABASE_PATH for persistent storage. No accounts, mail or financial routes.
-Before adding private data require authorization and backups.
-Release via master CI and a separate chart PR pinned to release-metadata.
+Single-owner personal ledger. Node 24.12+, npm ci, npm run dev.
+The existing SQLite file is retained; the migration adds the owner_ledger table
+without deleting existing tables. Save operations use a revision compare-and-set
+to avoid overwriting another browser's changes. All stored money is integer VND.
+The opening snapshot represents one point in time, not historical transactions.
+Reimbursements are separate cash receipts; card payments reduce cash and debt
+together; card cashback reduces debt and cash cashback increases cash.
+
+Set a random 32+ character `CARD_CREDIT_ACCESS_KEY` through an environment
+secret. Without it private routes fail closed. The login issues an HttpOnly
+SameSite=Strict Secure cookie for seven days. For local HTTP only, set
+`COOKIE_SECURE=false`. Owner tools may instead use Authorization: Bearer <key>.
+Never commit the key or a real ledger. GET /api/health remains public.
+GET /api/ledger returns the revision and ledger for the authenticated owner.
+PUT /api/ledger requires the current revision and a validated ledger.
+Export the GET result as private JSON, verify restoration against a disposable
+database before any production data entry, and maintain volume backups too.
+
+`npm run check` runs lint, types, tests and build. Release via master CI and a
+separate chart PR pinned to release metadata; don't introduce real data until
+owner access and backup/restore have been independently checked in the target.
