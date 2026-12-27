@@ -5,7 +5,6 @@ RUN npm ci --include=optional --no-fund
 COPY tsconfig*.json eslint.config.mjs ./
 COPY server ./server
 COPY shared ./shared
-COPY scripts ./scripts
 COPY tests ./tests
 RUN npm run check && npm prune --omit=dev
 
