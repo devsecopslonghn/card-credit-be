@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { entryKinds, summarize, todayVN, type Card, type Entry, type Ledger } from '../shared/domain.js';
+import { policyIds, categories, tiers, rewardPolicies, suggestedPolicy, projectRewardCycle, type RewardCycle, type RewardFact } from '../shared/rewards.js';
 import { sensitiveText } from '../shared/validation.js';
 import { ToolError, type IntegrationStore } from './ledger-store.js';
 
@@ -87,16 +88,89 @@ function tool<S extends z.ZodObject>(name: string, description: string, schema: 
   return { name, describe, invoke, write };
 }
 
+const rewardCycleSchema = z.strictObject({
+  policyId: z.enum(policyIds), start:z.iso.date(), end:z.iso.date(), tier:z.enum(tiers).nullable(),
+  selected:z.array(z.enum(categories)).max(2), through:z.iso.date().nullable(),
+  qualifyingSpend:nonnegativeVnd.nullable(), buckets:z.record(z.string().max(24),nonnegativeVnd).nullable(),
+  confirmedEarned:nonnegativeVnd.nullable(), availablePoints:nonnegativeVnd.nullable()
+});
+const rewardEvidenceSchema = {
+  postedOn:z.iso.date().nullable(), mcc:z.string().regex(/^\d{4}$/).nullable(),
+  category:z.enum(categories).nullable(), eligibility:z.enum(['confirmed','excluded','unknown']),
+  qualifiesSpend:z.enum(['yes','no','unknown']), channel:z.enum(['domestic','foreign-pos','foreign-online','unknown']),
+  selected:z.enum(categories).nullable(), dayOrder:z.int().min(1).max(10000).nullable()
+};
+function findCycle(ledger:Ledger,cardId:string,date:string) {
+  return ledger.rewards?.cycles.find(c=>c.cardId===cardId&&c.start<=date&&c.end>=date);
+}
+function projection(ledger:Ledger,c:RewardCycle){
+  const {rows,...result}=projectRewardCycle(ledger,c);
+  return {...result,entryCount:rows.length,unresolvedCount:rows.filter(r=>r.amount===null).length};
+}
+
 const tools = [
   tool('get_overview', 'Read current cash after reserving all card debt, separate uncollected funds, optional personal budget and posted monthly results in VND. Null means incomplete. The month changes reporting only.', z.strictObject({ month }), {
     mode: 'read', run(ledger, args) {
       const reportMonth = args.month ?? todayVN().slice(0, 7);
       const s = summarize(ledger, reportMonth);
-      return { openingDate: ledger.openingDate, cash: s.cash, freeCash: s.freeCash, afterReceivables: s.afterReceivables,
-        outstandingReceivables: s.outstandingReceivables, knownDebt: s.knownDebt, missingDebt: s.missingDebt,
+      return { openingDate: ledger.openingDate, cash: s.cash, freeCash: s.freeCash, netLedgerAssets:s.netLedgerAssets, afterReceivables: s.afterReceivables,
+        outstandingReceivables: s.outstandingReceivables, outstandingSelfFunding:s.outstandingSelfFunding,selfFundingSurplus:s.selfFundingSurplus,creditProfit:s.creditProfit,afterAllFunding:s.afterAllFunding,knownDebt: s.knownDebt, missingDebt: s.missingDebt,
         cardCount: s.cards.length, estimated: ledger.cards.some(c => c.debtBasis === 'used-limit'), estimatedDebt: s.estimatedDebt,
         reportMonth, monthly: s.monthly, monthlyPersonalBudget: ledger.monthlyPersonalBudget,
         remainingBudget: ledger.monthlyPersonalBudget === null ? null : ledger.monthlyPersonalBudget - s.monthly.personalSpend };
+    }
+  }),
+  tool('get_reward_policies', 'List verified program versions, source URLs, reward units, periods, conditions, selectable categories, fee/payout notes and bucket names. Not current account eligibility. Do not assume expired or unknown policies still apply.', z.strictObject({ policyId:z.enum(policyIds).optional() }), {
+    mode:'read', run(_ledger,args) {return {items:Object.values(rewardPolicies).filter(p=>!args.policyId||args.policyId===p.id)};}
+  }),
+  tool('get_reward_overview', 'Compare reward cycle estimates against confirmed accrued points/cashback, known cap and actual rewards posted in the period. Null means incomplete. Never add forecasts/points to free cash. Select a date or exact card ID.', z.strictObject({cardId:id.optional(),date:z.iso.date().optional(),...paging}), {
+    mode:'read',run(ledger,args){
+      const date=args.date??todayVN();
+      const items=ledger.cards.filter(c=>!args.cardId||c.id===args.cardId).map(c=>{
+        const cycle=findCycle(ledger,c.id,date);
+        return {cardId:c.id,name:c.name,suggestedPolicyId:suggestedPolicy(c.name),cycle:cycle??null,
+          projection:cycle?projection(ledger,cycle):null};
+      });
+      return {date,...page(items,args)};
+    }
+  }),
+  tool('estimate_reward', 'Simulate a proposed charge in a configured reward cycle without saving any transaction. Assume eligible only with explicit verified facts; purchase for others/commercial use is not automatically eligible. Returns conditional estimate and missing conditions, not bank credit.', z.strictObject({
+    cardId:id,amount:money,...rewardEvidenceSchema
+  }), {
+    mode:'read',run(ledger,args){
+      findCard(ledger,args.cardId);
+      const date=args.postedOn??todayVN();
+      const cycle=findCycle(ledger,args.cardId,date);
+      if(!cycle)return {estimate:null,reason:'No reward cycle for this date. Check policy and set a verified baseline first.'};
+      if(cycle.through!==null&&date<=cycle.through)return {estimate:null,reason:'Estimate date must be after the inclusive bank baseline.'};
+      const {cardId:_cardId,amount:_amount,...fact}=args;
+      const simulated=projectRewardCycle(ledger,cycle,{amount:args.amount,fact:{...fact,entryId:'preview'}});
+      const {rows,...summary}=simulated;
+      const item=rows.find(r=>r.entryId==='preview');
+      return {hypothetical:true,summary,estimate:summary.complete?item?.amount??null:null,conditionalEstimate:item?.amount??null,reason:item?.reason??null};
+    }
+  }),
+  tool('update_reward_cycle', 'Create or replace one card reward cycle by start date. Use bank-confirmed inclusive end-of-day baseline only: null for unknown, empty buckets plus zero spend only for a confirmed zero baseline. Pick verified program version and tier. Does not change cash/debt or ledger cashback.', z.strictObject({
+    ...guard.shape,cardId:id,cycle:rewardCycleSchema
+  }), {
+    mode:'update',run(ledger,args){
+      findCard(ledger,args.cardId);
+      const data=ledger.rewards??{cycles:[],facts:[]};
+      data.cycles=data.cycles.filter(c=>!(c.cardId===args.cardId&&c.start===args.cycle.start));
+      data.cycles.push({cardId:args.cardId,...args.cycle});
+      ledger.rewards=data;return args.cardId;
+    }
+  }),
+  tool('update_reward_fact', 'Attach or correct bank-posted reward evidence for an existing personal or third-party card purchase. Confirm MCC/category and eligibility from issuer; if unknown, leave it unknown. Never use for opening balance, payment, or non-existent purchase.', z.strictObject({
+    ...guard.shape,entryId:id,...rewardEvidenceSchema
+  }),{
+    mode:'update',run(ledger,args){
+      const {expectedRevision:_revision,idempotencyKey:_key,...fact}=args;
+      const existing=ledger.entries.find(e=>e.id===fact.entryId);
+      if(!existing||!existing.cardId||!['personal','self_purchase','for_other'].includes(existing.kind))throw new ToolError('Unknown card purchase');
+      const data=ledger.rewards??{cycles:[],facts:[]};
+      data.facts=data.facts.filter(f=>f.entryId!==fact.entryId);data.facts.push(fact as RewardFact);
+      ledger.rewards=data;return fact.entryId;
     }
   }),
   tool('list_cards', 'List or search card aliases, issuers and products. Returns ledger IDs, actual/estimated/unknown debt and per-card monthly results. Use get_card_profile for art and program sources.', z.strictObject({ ...paging, query, month }), {
@@ -145,7 +219,45 @@ const tools = [
       return page(rows, args);
     }
   }),
-  tool('record_expense', 'Record one actual personal expense. Use cash without a card ID, or card with its exact ID. Never use for a payment or someone else’s purchase.', z.strictObject({
+  tool('list_self_funding', 'List purchases for yourself on a credit card that need funding from your separate debit account, or excess funding to return after refunds. Separate from third-party receivables and personal budgeting.', z.strictObject({cardId:id.optional(),...paging}), {
+    mode:'read',run(ledger,args){
+      const rows=summarize(ledger,todayVN().slice(0,7)).selfFunding.filter(x=>(x.remaining>0||x.surplus>0)&&(!args.cardId||x.entry.cardId===args.cardId))
+        .map(x=>({purchaseId:x.entry.id,cardId:x.entry.cardId,date:x.entry.date,note:x.entry.note,expected:x.expected,funded:x.funded,remaining:x.remaining,surplus:x.surplus}));
+      return page(rows,args);
+    }
+  }),
+  tool('record_self_purchase', 'Record a completed card purchase for yourself that you will fund from a separate debit account. Increases card debt and self-funding due equally; not a household expense or cashback profit, no automatic bank transfer.', z.strictObject({...booking,cardId:id}), {
+    mode:'append',run:(ledger,args)=>append(ledger,'self_purchase',args,args.cardId)
+  }),
+  tool('record_self_topup', 'Record money already transferred from your separate debit account into the credit fund for one own-card purchase. Reduce self-funding due and increase fund cash; does not pay the card and is not profit.', z.strictObject({...booking,purchaseId:id}), {
+    mode:'append',run(ledger,args){
+      const item=summarize(ledger,todayVN().slice(0,7)).selfFunding.find(x=>x.entry.id===args.purchaseId);
+      if(!item||args.amount>item.remaining)throw new ToolError('Self top-up exceeds remaining funding due');
+      return append(ledger,'self_topup',args,null,0,args.purchaseId);
+    }
+  }),
+  tool('record_self_topup_return', 'Record excess own debit funding already returned from the credit fund after a merchant refund. Not a profit withdrawal. Confirm the actual amount.', z.strictObject({...booking,purchaseId:id}), {
+    mode:'append',run(ledger,args){
+      const item=summarize(ledger,todayVN().slice(0,7)).selfFunding.find(x=>x.entry.id===args.purchaseId);
+      if(!item||args.amount>item.surplus)throw new ToolError('Return exceeds excess own funding');
+      return append(ledger,'self_return',args,null,0,args.purchaseId);
+    }
+  }),
+  tool('record_profit_draw', 'Record realised, previously unwithdrawn profit already transferred out of the credit fund to the owner. Does not initiate a transfer, record personal spending or reset cumulative profit. Cannot exceed known liquid withdrawable profit.', z.strictObject(booking), {
+    mode:'append',run(ledger,args){
+      const p=summarize(ledger,todayVN().slice(0,7)).creditProfit;
+      if(p.withdrawable===null||args.amount>p.withdrawable)throw new ToolError('Amount exceeds known liquid withdrawable profit; distinguish a capital withdrawal');
+      return append(ledger,'profit_draw',args,null);
+    }
+  }),
+  tool('record_capital_flow', 'Record a completed allocation of extra capital into or out of the credit fund (not profit, not income/expense or a bank transfer). Preserve historical opening balances. Withdraw only available cash after reserving obligations.', z.strictObject({...booking,direction:z.enum(['in','out'])}), {
+    mode:'append',run(ledger,args){
+      const s=summarize(ledger,todayVN().slice(0,7));
+      if(args.direction==='out'&&(s.freeCash===null||args.amount>Math.max(0,s.freeCash-s.selfFundingSurplus)))throw new ToolError('Capital withdrawal exceeds known available cash');
+      return append(ledger,args.direction==='in'?'capital_in':'capital_out',args,null);
+    }
+  }),
+  tool('record_expense', 'Legacy personal expense; for credit-only purchases for yourself requiring debit top-up, use record_self_purchase instead. Use cash without a card ID, or card with its exact ID. Never use for a payment or someone else’s purchase.', z.strictObject({
     ...booking, method: z.enum(['cash', 'card']), cardId: id.optional()
   }), {
     mode: 'append', run(ledger, args) {
@@ -162,6 +274,9 @@ const tools = [
   tool('record_cashback', 'Record only posted cashback. Destination card reduces that card debt, cash increases bank cash. Never count a merchant refund as a reward.', z.strictObject({
     ...booking, cardId: id, destination: z.enum(['card', 'cash'])
   }), { mode: 'append', run: (l, a) => append(l, a.destination === 'cash' ? 'cashback_cash' : 'cashback_card', a, a.cardId) }),
+  tool('record_cashback_reversal', 'Record only actual cashback clawed back by the bank. Card destination increases card debt; cash destination reduces balance. Reduces actual net cashback, not merchant purchase refunds or point-only adjustments.', z.strictObject({
+    ...booking,cardId:id,destination:z.enum(['card','cash'])
+  }), {mode:'append',run:(ledger,args)=>append(ledger,args.destination==='card'?'cashback_reversal_card':'cashback_reversal_cash',args,args.cardId)}),
   tool('record_card_payment', 'Record a completed payment in the ledger only. Reduces cash and debt together. Does not initiate a transfer or mark the statement paid.', z.strictObject({
     ...booking, cardId: id
   }), { mode: 'append', run: (l, a) => append(l, 'card_payment', a, a.cardId) }),

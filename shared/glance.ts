@@ -1,4 +1,4 @@
-import type { DebtBasis } from './domain.js';
+import type { DebtBasis, CreditProfit } from './domain.js';
 
 // Deliberately not the ledger DTO. No transaction notes, IDs, profile metadata,
 // credentials, or backup contents are part of the read-only capability.
@@ -15,6 +15,10 @@ export interface GlanceOverview {
   openingDate: string;
   cash: number | null;
   freeCash: number | null;
+  netLedgerAssets?: number | null;
+  outstandingSelfFunding?: number;
+  selfFundingSurplus?: number;
+  creditProfit?: CreditProfit;
   afterReceivables: number | null;
   knownDebt: number;
   missingDebt: number;
@@ -25,4 +29,6 @@ export interface GlanceOverview {
   monthlyPersonalBudget: number | null;
   netCashback: number;
   cards: GlanceCard[];
+  // Only aggregate observed/estimated cashback, never reward facts or policies.
+  rewardSummary?: { trackedCards: number; completeCards: number; directCompleteCards: number; cashbackEstimate: number | null; pointsCards: number };
 }

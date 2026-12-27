@@ -99,8 +99,8 @@ test('MCP discovery, OAuth isolation, read-only SDK tools and scope challenge ov
   assert.equal((await fetch(base + '/mcp', { headers: { authorization: 'Bearer ' + auth } })).status, 405);
   const client = await connect(read);
   const catalog = (await client.listTools()).tools;
-  assert.equal(catalog.length, 18);
-  assert.equal(catalog.filter(x => x.annotations?.readOnlyHint).length, 7);
+  assert.equal(catalog.length, 30);
+  assert.equal(catalog.filter(x => x.annotations?.readOnlyHint).length, 11);
   for (const tool of catalog.filter(x => !x.name.includes('_glance_link'))) {
     const writable = !tool.annotations?.readOnlyHint;
     assert.equal(tool.annotations?.openWorldHint, false);
@@ -294,7 +294,7 @@ test('offline consent is advertised per tool without changing ledger permissions
   const { connect, post, provider, base } = await fixture(t, true);
   const client = await connect(read);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 18);
+  assert.equal(tools.length, 30);
   for (const tool of tools) {
     const scopes = tool.name.includes('_glance_link') ? [read, 'glance:manage'] : tool.annotations?.readOnlyHint ? [read] : [read, 'ledger:write'];
     assert.deepEqual(tool._meta?.securitySchemes, [{ type: 'oauth2', scopes: [...scopes, 'offline_access'] }]);
@@ -373,4 +373,65 @@ test('private dashboard link lifecycle needs its own OAuth scope, works across w
   assert.equal((await fetch(f.base + '/api/glance', { headers: latestView })).status, 401);
   assert.equal((await run(again, revokeName, { expectedGeneration: 4 })).generation, 4);
   assert.deepEqual(await record(), before);
+});
+
+test('reward policy tools use owner scope, revision and idempotency; forecasts never post money',async t=>{
+  const f=await fixture(t);
+  const {connect,record,post,provider}=f;
+  const client=await connect(write);
+  const date=todayVN(), start=date.slice(0,7)+'-01';
+  const next=new Date(start);next.setUTCMonth(next.getUTCMonth()+1);
+  const end=new Date(next.getTime()-86400000).toISOString().slice(0,10);
+  const through=new Date(Date.parse(start)-86400000).toISOString().slice(0,10);
+  const initial=await record();
+  const cycle={policyId:'sacom-amex-2026-12',start,end,tier:null,selected:[],through,qualifyingSpend:0,buckets:{},confirmedEarned:null,availablePoints:null};
+  const denied=await post(call('update_reward_cycle'),await provider.token(read));
+  assert.equal(denied.status,403);
+  const policy=await run(client,'get_reward_policies',{policyId:cycle.policyId});
+  assert.equal((policy.items as unknown[]).length,1);
+  await run(client,'update_reward_cycle',{cardId:'sample',cycle,expectedRevision:1,idempotencyKey:'operation-' + 1});
+  const expense=await run(client,'record_expense',{method:'card',cardId:'sample',amount:100000,date,expectedRevision:2,idempotencyKey:'operation-' + 2});
+  const fact={entryId:expense.resultId,postedOn:date,mcc:'4511',category:'airline',eligibility:'confirmed',qualifiesSpend:'yes',channel:'domestic',selected:null,dayOrder:null,expectedRevision:3,idempotencyKey:'operation-' + 3};
+  const updated=await run(client,'update_reward_fact',fact);
+  assert.equal(updated.revision,4);
+  const replay=await run(client,'update_reward_fact',fact);assert.equal(replay.duplicate,true);
+  const before=await record();
+  const overview=await run(client,'get_reward_overview',{cardId:'sample',date});
+  assert.equal((overview.items as {projection:{estimatedEarned:number}}[])[0].projection.estimatedEarned,20000);
+  const preview=await run(client,'estimate_reward',{cardId:'sample',amount:50000,postedOn:date,mcc:'4511',category:'airline',eligibility:'confirmed',qualifiesSpend:'yes',channel:'domestic',selected:null,dayOrder:null});
+  assert.equal(preview.estimate,10000);assert.deepEqual(await record(),before);
+  await run(client,'record_cashback',{cardId:'sample',amount:10000,destination:'card',expectedRevision:4,idempotencyKey:'operation-' + 4});
+  await run(client,'record_cashback_reversal',{cardId:'sample',amount:3000,destination:'card',expectedRevision:5,idempotencyKey:'operation-' + 5});
+  const recorded=await record();
+  assert.equal(recorded.ledger.entries.length,initial.ledger.entries.length+3);
+  const get=await run(client,'get_overview');
+  assert.equal((get.monthly as {cashback:number}).cashback,7000);
+  await f.restart();
+  assert.deepEqual(await record(),recorded);
+});
+
+test('credit fund MCP records self purchases, debit funding, profit draws and credit payments without personal budget entries',async t=>{
+ const f=await fixture(t);
+ const client=await f.connect(write);
+ let rev=1;
+ const writeTool=async(name:string,args:Record<string,unknown>)=>{const v=await run(client,name,{...args,expectedRevision:rev,idempotencyKey:'credit-flow-'+rev});rev=Number(v.revision);return v;};
+ const o=await writeTool('record_self_purchase',{cardId:'sample',amount:1000,note:'Synthetic self purchase'});
+ let overview=await run(client,'get_overview');
+ assert.equal(overview.outstandingSelfFunding,1000);assert.equal(overview.outstandingReceivables,0);
+ assert.equal(overview.netLedgerAssets,35000);
+ const pending=await run(client,'list_self_funding');
+ assert.equal((pending.items as {remaining:number}[])[0].remaining,1000);
+ await writeTool('record_self_topup',{purchaseId:o.resultId,amount:1000});
+ overview=await run(client,'get_overview');assert.equal(overview.outstandingSelfFunding,0);assert.equal(overview.cash,41000);
+ await writeTool('record_card_payment',{cardId:'sample',amount:6000});
+ await writeTool('record_cashback',{cardId:'sample',amount:500,destination:'cash'});
+ await writeTool('record_profit_draw',{amount:300});
+ await writeTool('record_capital_flow',{amount:2000,direction:'in'});
+ assert.equal((await client.callTool({name:'record_profit_draw',arguments:{amount:201,expectedRevision:rev,idempotencyKey:'overdraw-fixture'}})).isError,true);
+ overview=await run(client,'get_overview');
+ assert.equal((overview.creditProfit as {realised:number}).realised,500);
+ assert.equal((overview.creditProfit as {retained:number}).retained,200);
+ assert.equal((overview.creditProfit as {capitalIn:number}).capitalIn,2000);
+ assert.equal((overview.monthly as {personalSpend:number}).personalSpend,0);
+ assert.equal(overview.netLedgerAssets,37200);
 });
