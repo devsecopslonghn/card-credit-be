@@ -94,8 +94,10 @@ an existing card might use the following arguments.
   exports. After a volume rollback, moving a JSON backup to a fresh database
   or changing issuer or subject, reconcile prior writes before any retry.
 - The limit per backend process is 120 MCP requests including authentication
-  failures and 30 authorized write attempts per rolling minute. Respect
-  `Retry-After` on HTTP 429. Payloads are limited to 32 KiB. The website uses
+  failures and 30 authorized write attempts per rolling minute. Fastify's
+  route-scoped rate limiter also runs on request before OAuth verification;
+  the shared rolling limits remain in force across methods and token rotation.
+  Respect `Retry-After` on HTTP 429. Payloads are limited to 32 KiB. The website uses
   its own independent session limits.
 
 ## Product data and boundaries

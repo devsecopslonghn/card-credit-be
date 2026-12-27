@@ -229,3 +229,32 @@ test('MCP write and request budgets ignore token rotation and forwarded addresse
   assert.equal((await post(call('get_overview'), token)).status, 429);
   assert.equal((await record()).revision, 1);
 });
+
+test('route-scoped limiter runs before OAuth, caps invalid tokens and recovers after window', async t => {
+  const { provider, post, base, record } = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'] });
+  const valid = await provider.token(read);
+  const invalid = await provider.token(read, { sub: 'other-subject' });
+  const first = await post(call('get_overview'), invalid);
+  assert.equal(first.status, 401);
+  assert.equal(first.headers.get('x-ratelimit-limit'), '120');
+  assert.equal(first.headers.get('x-ratelimit-remaining'), '119');
+  for (let i = 0; i < 119; i++) {
+    const response = await post(call('get_overview'), invalid, { 'x-forwarded-for': '192.0.2.' + (i+1) });
+    assert.equal(response.status, 401);
+  }
+  const blocked = await post(call('get_overview'), valid);
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+  // Health, discovery and the browser API do not share the MCP budget.
+  const health = await fetch(base + '/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get('x-ratelimit-limit'), null);
+  assert.equal((await fetch(base + metadata)).status, 200);
+  assert.equal((await record()).revision, 1);
+  t.mock.timers.tick(61_000);
+  const recovered = await post(call('get_overview'), await provider.token(read));
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get('x-ratelimit-remaining'), '119');
+  assert.equal((await record()).revision, 1);
+});
