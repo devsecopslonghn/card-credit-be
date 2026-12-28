@@ -39,3 +39,15 @@ test('web login requires Keycloak, the owner subject, role scope and a one-time 
     assert.equal((await app.inject({url:'/api/ledger',headers:auth})).statusCode,401);
   }
 });
+
+test('login bursts cannot consume the callback budget', async t => {
+  const issuer = 'https://id.example/realms/demo';
+  const webIdentity = { issuer, jwksUrl: issuer+'/certs', ownerSubject:'owner', resource:'https://ledger.example/mcp' };
+  const app = createApp(':memory:', {webIdentity, accessKey:'x'.repeat(40)});
+  t.after(() => app.close());
+  for (const route of ['login','callback']) {
+    const url = '/api/oidc/'+route;
+    for (let i=0;i<60;i++) assert.equal((await app.inject(url)).statusCode,302);
+    assert.equal((await app.inject(url)).statusCode,429);
+  }
+});
