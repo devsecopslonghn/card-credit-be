@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { FastifyInstance } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
+import { paymentSchedule, rewardProgress } from '../shared/tracking.js';
 import { projectRewardCycle } from '../shared/rewards.js';
 import { summarize, todayVN } from '../shared/domain.js';
 import type { GlanceOverview } from '../shared/glance.js';
@@ -105,7 +106,8 @@ export function registerGlanceReader(app: FastifyInstance, db: DatabaseSync, acc
         cards: s.cards.map(({ card, outstanding }) => ({
           name: sensitiveText(card.name) ? 'Thẻ tín dụng' : card.name,
           outstanding, debtBasis: card.debtBasis,
-          dueDate: card.dueDate, dueAmount: card.dueAmount, dueAsOf: card.dueAsOf
+          dueDate: card.dueDate, dueAmount: card.dueAmount, dueAsOf: card.dueAsOf,
+          schedule:paymentSchedule(card,asOf),rewardProgress:rewardProgress(ledger,card,asOf)
         }))
       };
     });

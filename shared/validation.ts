@@ -1,6 +1,7 @@
 import { entryKinds, todayVN, type Ledger, type LedgerRecord, type Card, type CardProfile, type Entry } from './domain.js';
 
 import { validateRewards } from './rewards.js';
+import { validateTracking } from './tracking.js';
 
 const maxMoney = 1_000_000_000_000;
 const money = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && Math.abs(x) <= maxMoney;
@@ -68,7 +69,7 @@ export function validateLedger(raw: unknown): Ledger {
   const cards: Card[] = [];
   const cardIds = new Set<string>();
   for (const c of raw.cards) {
-    if (!record(c) || Object.keys(c).length !== (Object.hasOwn(c, 'profile') ? 9 : 8) || !id(c.id) || cardIds.has(c.id) || !text(c.name, 100) || !String(c.name).trim() ||
+    if (!record(c) || Object.keys(c).length !== (8 + Number(Object.hasOwn(c, 'profile')) + Number(Object.hasOwn(c, 'tracking'))) || !id(c.id) || cardIds.has(c.id) || !text(c.name, 100) || !String(c.name).trim() ||
       !(c.openingDebt === null || money(c.openingDebt)) || typeof c.debtBasis !== 'string' || !['outstanding','used-limit','unknown'].includes(c.debtBasis) ||
       ((c.openingDebt === null) !== (c.debtBasis === 'unknown')) ||
       !(c.statementDay === null || (typeof c.statementDay === 'number' && Number.isInteger(c.statementDay) && c.statementDay >= 1 && c.statementDay <= 31)) ||
@@ -78,7 +79,8 @@ export function validateLedger(raw: unknown): Ledger {
     exposure += Math.abs(c.openingDebt ?? 0);
     cardIds.add(c.id);
     cards.push({ id: c.id, name: c.name as string, openingDebt: c.openingDebt as number | null, debtBasis: c.debtBasis as Card['debtBasis'], statementDay: c.statementDay as number | null, dueDate: c.dueDate as string | null, dueAmount: c.dueAmount as number | null, dueAsOf: c.dueAsOf as string | null,
-      ...(Object.hasOwn(c, 'profile') ? { profile: validateProfile(c.profile) } : {}) });
+      ...(Object.hasOwn(c, 'profile') ? { profile: validateProfile(c.profile) } : {}),
+      ...(Object.hasOwn(c, 'tracking') ? { tracking: validateTracking(c.tracking,today) } : {}) });
   }
   const entries: Entry[] = [];
   const entryIds = new Set<string>();
