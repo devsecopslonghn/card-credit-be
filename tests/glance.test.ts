@@ -47,7 +47,7 @@ test('glance capability is read-only, scoped, minimized, rotated and revoked acr
   assert.equal(result.outstandingReceivables, 900);
   assert.equal(result.afterReceivables, 24900);
   assert.equal(result.cards[0].dueAmount, 0);
-  assert.deepEqual(Object.keys(result.cards[0]).sort(), ['name','outstanding','debtBasis','dueDate','dueAmount','dueAsOf'].sort());
+  assert.deepEqual(Object.keys(result.cards[0]).sort(), ['name','outstanding','debtBasis','dueDate','dueAmount','dueAsOf','schedule','rewardProgress'].sort());
   assert.ok(!read.body.includes('private fixture note'));
   assert.equal((await app.inject({ url: '/api/glance?key=anything', headers })).statusCode, 401);
   assert.equal((await app.inject({ url: '/api/ledger', headers })).statusCode, 401);

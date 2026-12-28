@@ -99,7 +99,7 @@ test('MCP discovery, OAuth isolation, read-only SDK tools and scope challenge ov
   assert.equal((await fetch(base + '/mcp', { headers: { authorization: 'Bearer ' + auth } })).status, 405);
   const client = await connect(read);
   const catalog = (await client.listTools()).tools;
-  assert.equal(catalog.length, 30);
+  assert.equal(catalog.length, 31);
   assert.equal(catalog.filter(x => x.annotations?.readOnlyHint).length, 11);
   for (const tool of catalog.filter(x => !x.name.includes('_glance_link'))) {
     const writable = !tool.annotations?.readOnlyHint;
@@ -177,7 +177,9 @@ test('SDK writes preserve money semantics and deduplicate across concurrent requ
   assert.equal(final.knownDebt, 5800);
   assert.equal(final.freeCash, 34600);
   assert.deepEqual(final.monthly, { personalSpend: 1900, thirdPartySpend: 10000, reimbursements: 9000, cashback: 2700, commission: 1000, cardFees: 200, netCashback: 1500 });
-  assert.deepEqual((await run(client, 'list_payments_due')).items, [{ cardId, name: 'Thẻ mẫu', dueDate: todayVN(), dueAsOf: todayVN(), dueAmount: 3500, verified: true }]);
+  const [dueRow]=(await run(client, 'list_payments_due')).items as Record<string,unknown>[];
+  assert.deepEqual({...dueRow,schedule:undefined}, { cardId, name: 'Thẻ mẫu', dueDate: todayVN(), dueAsOf: todayVN(), dueAmount: 3500, verified: true,schedule:undefined });
+  assert.ok(dueRow.schedule);
   const matches = await run(client, 'search_transactions', { kind: 'reimbursement', cardId, limit: 1 });
   assert.equal(matches.nextOffset, 1);
   assert.equal((await record()).revision, revision);
@@ -294,7 +296,7 @@ test('offline consent is advertised per tool without changing ledger permissions
   const { connect, post, provider, base } = await fixture(t, true);
   const client = await connect(read);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 30);
+  assert.equal(tools.length, 31);
   for (const tool of tools) {
     const scopes = tool.name.includes('_glance_link') ? [read, 'glance:manage'] : tool.annotations?.readOnlyHint ? [read] : [read, 'ledger:write'];
     assert.deepEqual(tool._meta?.securitySchemes, [{ type: 'oauth2', scopes: [...scopes, 'offline_access'] }]);
@@ -434,4 +436,21 @@ test('credit fund MCP records self purchases, debit funding, profit draws and cr
  assert.equal((overview.creditProfit as {capitalIn:number}).capitalIn,2000);
  assert.equal((overview.monthly as {personalSpend:number}).personalSpend,0);
  assert.equal(overview.netLedgerAssets,37200);
+});
+
+
+test('card tracking writes are revision guarded and never change balances or confirmed due amounts', async t=>{
+ const {connect,record}=await fixture(t);
+ const client=await connect(write);
+ const day=todayVN();
+ const before=await run(client,'get_overview');
+ const args={cardId:'sample',statementDay:7,paymentDays:25,observation:{status:'full',asOf:day,cycleEnd:null},expectedRevision:1,idempotencyKey:'tracking-' + 1};
+ const saved=await run(client,'update_card_tracking',args);assert.equal(saved.revision,2);
+ const retry=await run(client,'update_card_tracking',args);assert.equal(retry.duplicate,true);
+ const after=await run(client,'get_overview');
+ assert.equal(after.cash,before.cash);assert.equal(after.knownDebt,before.knownDebt);assert.equal(after.netLedgerAssets,before.netLedgerAssets);
+ const actual=(await record()).ledger.cards[0];assert.equal(actual.statementDay,7);assert.equal(actual.tracking?.paymentDays,25);
+ assert.equal(actual.dueAmount,null);assert.equal(actual.tracking?.observation?.status,'full');
+ const result=await run(client,'get_reward_overview',{cardId:'sample'});
+ assert.equal((result.items as {progress:{status:string}}[])[0].progress.status,'full');
 });

@@ -1,4 +1,5 @@
 import type { DebtBasis, CreditProfit } from './domain.js';
+import type { PaymentSchedule, RewardProgress } from './tracking.js';
 
 // Deliberately not the ledger DTO. No transaction notes, IDs, profile metadata,
 // credentials, or backup contents are part of the read-only capability.
@@ -9,6 +10,8 @@ export interface GlanceCard {
   dueDate: string | null;
   dueAmount: number | null;
   dueAsOf: string | null;
+  schedule?: PaymentSchedule;
+  rewardProgress?: RewardProgress;
 }
 export interface GlanceOverview {
   asOf: string;

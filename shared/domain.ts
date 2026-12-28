@@ -1,4 +1,5 @@
 import type { RewardData } from './rewards.js';
+import type { CardTracking } from './tracking.js';
 export interface Greeting { message: string }
 
 export type DebtBasis = 'outstanding' | 'used-limit' | 'unknown';
@@ -23,6 +24,7 @@ export interface Card {
   dueAmount: number | null;
   dueAsOf: string | null;
   profile?: CardProfile;
+  tracking?: CardTracking;
 }
 
 export const entryKinds = ['personal', 'self_purchase', 'self_topup', 'self_return', 'profit_draw', 'capital_in', 'capital_out', 'for_other', 'opening_receivable', 'reimbursement', 'cashback_card', 'cashback_cash', 'cashback_reversal_card', 'cashback_reversal_cash', 'card_payment', 'card_fee', 'cash_income', 'cash_expense', 'cash_adjustment', 'card_adjustment', 'refund'] as const;

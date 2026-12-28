@@ -205,3 +205,20 @@ limited by retained profit and cash remaining after reserving known card debt
 and refundable own funding surplus; unknown debt prevents a confirmed amount.
 Opening capital and legacy records are preserved, not reclassified.
 Personal budgets and cash spending are legacy compatibility only.
+
+## Card focus — schedules and owner reward reports
+
+update_card_tracking edits nominal statement day, number of days to pay, and
+an optional dated owner report `full` / `zero` with a known cycle end (null
+when unknown). These fields are metadata, not bank observations or cash.
+list_payments_due returns calendar estimates separately from the last actual
+bank due-date/amount observation. get_reward_overview exposes status and
+individual capped-bucket progress when a complete calculation exists.
+A report becomes stale after its cycle, new relevant activity, or when an
+unknown cycle's report is no longer dated today. A full report never fabricates
+an amount or cap, and zero never implies zero qualifying spend. Do not treat
+points or projections as cash. The private glance returns only structured
+dates, numeric progress and enums; no private notes.
+Exact dated owner-note formats from older installations are read as
+compatibility metadata without rewriting the ledger. Explicit tracking fields
+take precedence. The dashboard never treats a calendar estimate as bank due.
