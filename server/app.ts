@@ -8,7 +8,7 @@ import { glanceAccess, registerGlanceReader } from './glance.js';
 import { emptyLedger, type LedgerRecord, type Greeting } from '../shared/domain.js';
 import { validateRecord } from '../shared/validation.js';
 
-export function createApp(path: string, options: { accessKey?: string; secureCookie?: boolean; mcp?: McpConfig } = {}) {
+export function createApp(path: string, options: { webIdentity?: McpConfig; accessKey?: string; secureCookie?: boolean; mcp?: McpConfig } = {}) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY); CREATE TABLE IF NOT EXISTS owner_ledger (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL); INSERT OR IGNORE INTO schema_migrations VALUES (1)');
   db.prepare('INSERT OR IGNORE INTO owner_ledger VALUES (1, 0, ?)').run(JSON.stringify(emptyLedger()));
