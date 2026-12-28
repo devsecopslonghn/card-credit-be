@@ -8,15 +8,14 @@ The opening snapshot represents one point in time, not historical transactions.
 Reimbursements are separate cash receipts; card payments reduce cash and debt
 together; card cashback reduces debt and cash cashback increases cash.
 
-Set a random 32–1024 character visible ASCII (no whitespace) `CARD_CREDIT_ACCESS_KEY` through an environment
-secret. Without it private routes fail closed. The login issues an HttpOnly
-SameSite=Strict Secure cookie for seven days. Sessions are revocable, with
-up to 32 keyed token digests persisted in SQLite. A JSON ledger export excludes
-sessions. Rotate the key after restoring a volume. Failed Bearer and login
-attempts share a rolling cap of ten failures per minute per process. Existing
-browser sessions continue to work during throttling. Cookie writes and sign-out
-require an Origin matching the original HTTPS Host, preserved by the proxy. For local HTTP only, set
-`COOKIE_SECURE=false`. Owner tools may instead use Authorization: Bearer <key>.
+Web login requires Keycloak and the same validated issuer, origin and owner
+subject configured for MCP. Register card-credit-web with S256 and the exact
+HTTPS /api/oidc/callback URL. Gate card-credit:web on the owner role.
+The runtime requires MCP_ENABLED=true and uses CARD_CREDIT_ACCESS_KEY only
+as internal key material for sessions and existing dashboard links. Never
+enter it in a browser. Old key sessions and key bearer requests are rejected.
+Local sign-out revokes the eight-hour HttpOnly session, preserving realm SSO.
+The in-memory browser test server is excluded from production builds.
 Never commit the key or a real ledger. GET /api/health remains public.
 GET /api/ledger returns the revision and ledger for the authenticated owner.
 PUT /api/ledger requires the current destination revision and a validated
